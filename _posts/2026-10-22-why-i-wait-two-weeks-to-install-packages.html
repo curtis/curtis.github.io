@@ -1,0 +1,50 @@
+---
+layout: post
+title: "Why I Wait Two Weeks Before Installing Any Package"
+subtitle: "Supply-chain attacks like Shai-Hulud get caught within days. A 14-day cooldown on every package manager keeps those releases off my machine."
+date: 2026-10-22 08:00:00
+categories: [security, how-to]
+series: package-cooldowns
+series_part: 1
+---
+
+<p>In September 2025 a worm called Shai-Hulud went through npm and <a href="https://www.cisa.gov/news-events/alerts/2025/09/23/widespread-supply-chain-compromise-impacting-npm-ecosystem">compromised more than 500 packages</a>. Its install scripts harvested GitHub tokens and AWS, Google Cloud, and Azure keys from whatever machine ran the install. Then it used the developer's own npm credentials to publish poisoned versions of their other packages, which is how it spread. A second wave, Sha1-Hulud, followed later that year, and GitHub said campaigns like it drove <a href="https://github.blog/security/supply-chain-security/a-year-of-open-source-vulnerability-trends-cves-advisories-and-malware/">a 69% increase in published malware advisories</a> over 2024. Anyone who ran <code>npm install</code> at the wrong moment, on a laptop or a CI runner, handed over their credentials.</p>
+
+<p>It isn't just npm. In March 2026 attackers used compromised credentials to publish a <a href="https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23">malicious Trivy v0.69.4</a>, and it went out through GHCR, Docker Hub, deb and rpm packages, and Aqua's own Homebrew tap. The malicious release was live for about three hours. The pattern is usually the same: a trusted publisher's account gets taken over, a poisoned release goes out, and it gets caught and pulled within hours or days.</p>
+
+<p>The bad versions don't live long. If you never install anything that was published in the last two weeks, you skip almost the whole window.</p>
+
+<h2>The recommendation: a release cooldown</h2>
+
+<p>A cooldown (often called a "minimum release age") means your package manager refuses to install any version newer than N days. I use 14. That's long enough for researchers, scanners, and the registry to catch and pull a malicious release, and short enough that I'm not running stale software.</p>
+
+<p>Some package managers have this built in now. npm has <code>min-release-age</code>, pnpm has <code>minimumReleaseAge</code>, and uv and Deno have their own versions. Others, like Bundler and Homebrew, don't, and you have to build it yourself.</p>
+
+<h2>What a cooldown needs to actually work</h2>
+
+<p>Turning on a setting is the easy part. These are the rules I ended up with across every project and machine:</p>
+
+<ul>
+  <li><strong>Cover everything that resolves versions.</strong> That's your app dependencies, the toolchain (Node, Ruby, Bundler itself), system packages, and anything that resolves at deploy time instead of from a lockfile.</li>
+  <li><strong>Commit lockfiles and install exactly.</strong> <code>npm ci</code>, <code>bundle install</code> with a committed <code>Gemfile.lock</code>, <code>--frozen-lockfile</code>. Then a new release can only arrive when someone deliberately updates, and that update is when the cooldown applies.</li>
+  <li><strong>Don't run code at install time.</strong> Install scripts were how Shai-Hulud spread. Block them by default and allow the few that actually need to run.</li>
+  <li><strong>Allow an override.</strong> Sometimes a security fix can't wait two weeks. Make it a deliberate, one-package action, and note it in the commit message.</li>
+</ul>
+
+<h2>The tradeoff</h2>
+
+<p>A cooldown delays security fixes too. That is the main argument against it: a zero-day fix that waits 14 days protects nobody during those 14 days. The override is how I live with it. I watch for advisories on the things I depend on and skip the cooldown on purpose when one matters.</p>
+
+<p>It also isn't a silver bullet. The <a href="https://nvd.nist.gov/vuln/detail/CVE-2024-3094">xz backdoor</a> was planted by a long-term maintainer and went unnoticed for about five weeks after release. A cooldown only helps against attacks that get caught quickly. Most do, which is why it's worth it, but it's one layer, not the whole defense.</p>
+
+<h2>How each package manager handles it</h2>
+
+<p>The rest of this series will look at the following package managers:</p>
+
+<ul>
+  <li><strong><a href="/posts/homebrew-release-cooldown/">Homebrew</a></strong> has no cooldown setting, and the maintainers have declined to add one. I keep the tap clones 14 days behind upstream with git, <code>brew.env</code>, and a small script.</li>
+  <li><strong><a href="/posts/npm-two-week-cooldown-after-shai-hulud/">npm</a></strong> has <code>min-release-age</code> built in, plus <code>npm ci</code> to keep build servers on the lockfile.</li>
+  <li><strong><a href="/posts/bundler-gem-cooldown-minimum-release-age/">Bundler</a></strong> has no setting either. I pin, update, unpin, and then verify every locked gem's publish date against the RubyGems API.</li>
+  <li><strong><a href="/posts/deno-supabase-edge-functions-skip-package-cooldown/">Deno</a></strong> on Supabase Edge Functions resolves imports at deploy time with no lockfile, so I pin exact versions in the imports.</li>
+</ul>
+

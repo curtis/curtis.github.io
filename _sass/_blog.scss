@@ -223,7 +223,8 @@ pre {
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 0.75rem 1rem;
-  overflow-x: auto;
+  overflow: auto;
+  max-height: $code-max-height;
   margin: 1.25rem 0;
 
   code {
@@ -237,18 +238,78 @@ pre {
 
 // Rouge/Pygments code blocks
 .highlight {
+  position: relative;
   background: var(--code-bg);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 0.75rem 1rem;
   margin: 1.25rem 0;
-  overflow-x: auto;
 
+  // The pre scrolls so the copy button stays put
   pre {
     margin: 0;
-    padding: 0;
+    padding: 0.75rem 1rem;
     border: none;
+    border-radius: 6px;
     background: transparent;
+  }
+}
+
+// Plain <pre> blocks get wrapped by blog.js so the copy button can sit on top
+.code-block {
+  position: relative;
+}
+
+.code-copy {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  background: var(--surface);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s, color 0.15s;
+
+  &:hover {
+    color: var(--accent);
+  }
+
+  &:focus-visible {
+    opacity: 1;
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .code-copy__check {
+    display: none;
+  }
+
+  &.is-copied {
+    opacity: 1;
+    color: var(--accent);
+
+    .code-copy__copy { display: none; }
+    .code-copy__check { display: inline; }
+  }
+}
+
+.highlight:hover .code-copy,
+.code-block:hover .code-copy {
+  opacity: 1;
+}
+
+// Touch screens have no hover, so always show it
+@media (hover: none) {
+  .code-copy {
+    opacity: 1;
   }
 }
 
@@ -662,6 +723,7 @@ nav {
     }
 
     > pre,
+    > .code-block > pre,
     .highlight {
       margin: 0.75rem 0 0;
     }
@@ -1453,6 +1515,9 @@ nav {
 }
 
 .series-nav {
+  // It's a <nav>, so undo the sticky site navbar styles
+  position: static;
+  z-index: auto;
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 1.25rem 1.5rem;

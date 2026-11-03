@@ -1,0 +1,72 @@
+---
+layout: post
+title: "A Two-Week npm Cooldown with min-release-age"
+subtitle: "How to protect a Next.js and Expo repo from Shai-Hulud style npm attacks with min-release-age, blocked install scripts, and exact lockfile installs."
+date: 2026-10-28 08:00:00
+categories: [javascript, security, how-to]
+series: package-cooldowns
+series_part: 3
+---
+
+<p><a href="/posts/why-i-wait-two-weeks-to-install-packages/">The first post in this series</a> covers why I wait two weeks before installing any new release. npm has this built in: <code>min-release-age</code> won't install any version that was published less than 14 days ago. Here is the setup I put in a TypeScript monorepo with a Next.js site and an Expo app.</p>
+
+<h2>Two things that may already protect you</h2>
+
+<p>Check these first.</p>
+
+<ul>
+  <li><strong>npm 11.19 blocks dependency install scripts by default</strong> unless you approve them. <code>npm install-scripts ls</code> lists the pending ones, and <code>npm install-scripts approve|deny &lt;pkg&gt;</code> records the decision. Across my projects only two packages had install scripts (a lint resolver's postinstall and <code>fsevents</code>), and everything worked without them.</li>
+  <li><strong>Committed lockfiles.</strong> CI installs exact versions, so a new poisoned release can't arrive unless someone updates.</li>
+</ul>
+
+<h2>Add a cooldown to .npmrc</h2>
+
+<p>Put this in an <code>.npmrc</code> at the root of each project and commit it. Build services that run npm in your repo pick it up too (Vercel and EAS both do).</p>
+
+{% highlight ini %}
+min-release-age=14
+ignore-scripts=true
+{% endhighlight %}
+
+<p><code>min-release-age</code> (npm 11.10 and later) only installs versions published at least that many days ago. Older npm ignores the line, which is fine, because lockfile installs are exact anyway. <code>ignore-scripts=true</code> covers the older npm on build servers: dependency scripts are skipped, while your own <code>npm run</code> scripts still run (only pre/post hooks are skipped).</p>
+
+<p>I saw the rule work the same day. Installing <code>@axe-core/playwright</code>, npm skipped 4.14.0 (published that day) and installed 4.13.0 on its own.</p>
+
+<p>For an urgent security fix, override it on purpose for that one install and say so in the commit message:</p>
+
+{% highlight shell %}
+npm install some-package@latest --min-release-age=0
+{% endhighlight %}
+
+<h2>Record the script decisions in package.json</h2>
+
+<p>I denied both packages explicitly with <code>npm install-scripts deny</code>, so the decision lives in the repo and not only in one machine's npm version:</p>
+
+{% highlight json %}
+{
+  "allowScripts": {
+    "fsevents": false,
+    "unrs-resolver": false
+  }
+}
+{% endhighlight %}
+
+<h2>Use npm ci on build servers</h2>
+
+<p>CI and hosting services generally don't have a package age setting of their own. They build from what you commit, so the rules have to live in committed files. Have every CI job and build server install with <code>npm ci</code>, which installs the exact lockfile and fails if <code>package.json</code> and the lockfile disagree, instead of quietly resolving something newer:</p>
+
+{% highlight shell %}
+npm ci
+{% endhighlight %}
+
+<p>Most services let you set the install command. On Vercel, for example, it goes in <code>vercel.json</code>:</p>
+
+{% highlight json %}
+{
+  "installCommand": "npm ci"
+}
+{% endhighlight %}
+
+<h2>Verify signatures</h2>
+
+<p>I added <code>npm audit signatures</code> to the full check script in every project. It verified all 1,611 packages.</p>

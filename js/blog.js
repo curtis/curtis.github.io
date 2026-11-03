@@ -1,6 +1,6 @@
 /*!
  * Developer Mono -- blog.js
- * Vanilla JS: tooltip init, responsive images/tables/embeds, dark mode toggle
+ * Vanilla JS: tooltip init, code copy buttons, responsive images/tables/embeds, dark mode toggle
  */
 
 document.addEventListener('DOMContentLoaded', function() {
@@ -37,6 +37,38 @@ document.addEventListener('DOMContentLoaded', function() {
     el.href = 'mailto:' + email;
     if (!el.textContent.trim()) el.textContent = email;
   });
+
+  // Copy-to-clipboard buttons on code blocks
+  var copyTemplate = document.getElementById('code-copy-template');
+  if (copyTemplate && navigator.clipboard) {
+    document.querySelectorAll('.post-content pre').forEach(function(pre) {
+      if (pre.closest('.gist')) return;
+      var container = pre.parentElement.closest('.highlight');
+      if (!container) {
+        container = document.createElement('div');
+        container.className = 'code-block';
+        pre.parentNode.insertBefore(container, pre);
+        container.appendChild(pre);
+      }
+      var button = copyTemplate.content.firstElementChild.cloneNode(true);
+      var resetTimer;
+      button.addEventListener('click', function() {
+        var code = pre.querySelector('code') || pre;
+        navigator.clipboard.writeText(code.textContent.replace(/\n$/, '')).then(function() {
+          button.classList.add('is-copied');
+          button.setAttribute('aria-label', 'Copied');
+          button.setAttribute('title', 'Copied');
+          clearTimeout(resetTimer);
+          resetTimer = setTimeout(function() {
+            button.classList.remove('is-copied');
+            button.setAttribute('aria-label', 'Copy code');
+            button.setAttribute('title', 'Copy code');
+          }, 2000);
+        });
+      });
+      container.appendChild(button);
+    });
+  }
 
   // Make all images responsive
   document.querySelectorAll('.post-content img').forEach(function(img) {

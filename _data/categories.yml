@@ -85,3 +85,7 @@ postgres:
 supabase:
   name: Supabase
   description: Supabase, PostgREST, and row level security.
+
+security:
+  name: Security
+  description: Supply-chain attacks, package cooldowns, and keeping dependencies from becoming the way in.

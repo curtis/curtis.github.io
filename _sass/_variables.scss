@@ -28,3 +28,6 @@ $accent: #4ADE80;
 $accent-hover: #86EFAC;
 $border: #27272A;
 $code-bg: #18181B;
+
+// Long code blocks scroll instead of taking over the page
+$code-max-height: 30rem;

@@ -5,3 +5,7 @@ railsconf-2007:
 rails-testing-tips:
   title: "Rails Testing Tips"
   description: "Practical testing gotchas and patterns I ran into while testing Rails applications, from code coverage and flash messages to helper tests with RSpec."
+
+package-cooldowns:
+  title: "Package Cooldowns"
+  description: "Holding back new releases for 14 days across npm, Bundler, and Homebrew, so supply-chain attacks get caught before they reach my machine."

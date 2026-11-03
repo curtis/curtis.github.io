@@ -1,0 +1,50 @@
+---
+layout: post
+title: "Supabase Edge Functions Skip Your Package Cooldown"
+subtitle: "Deno resolves version ranges at deploy time with no lockfile. Pin exact versions in your imports and check their publish dates."
+date: 2026-11-03 08:00:00
+categories: [security, supabase]
+series: package-cooldowns
+series_part: 5
+---
+
+<p><a href="/posts/why-i-wait-two-weeks-to-install-packages/">The first post in this series</a> covers why I wait two weeks before installing any new release. My npm projects had a cooldown set in <code>.npmrc</code>, but my Supabase Edge Functions run on Deno, and Deno doesn't read <code>.npmrc</code>.</p>
+
+<h2>Version ranges resolve at deploy time</h2>
+
+<p>An import like this resolves to the newest 2.x at deploy time. Supabase bundles it on its servers, and there is no lockfile:</p>
+
+{% highlight typescript %}
+// Before: floats to whatever 2.x is newest when you deploy
+import { createClient } from "jsr:@supabase/supabase-js@2";
+
+// After: exact version, at least 14 days old
+import { createClient } from "jsr:@supabase/supabase-js@2.117.2";
+{% endhighlight %}
+
+<p>When I checked, supabase-js 2.118.0 had been published that morning, and that day's deploys had most likely picked it up. I also found my Anthropic SDK pin was only six days old, so I moved it from 0.133.0 back to 0.131.0, the newest version at least 14 days old, and redeployed every function.</p>
+
+<h2>Find a version old enough</h2>
+
+<p>Check the publish dates on the registry the import comes from:</p>
+
+{% highlight shell %}
+# npm: specifiers
+npm view @anthropic-ai/sdk time --json
+
+# jsr: specifiers (look at versions[].createdAt)
+curl -s https://jsr.io/@supabase/supabase-js/meta.json
+{% endhighlight %}
+
+<p>If the same packages are also in a Node <code>package.json</code>, keep those pins identical to the Edge Function imports so your tests exercise the same code.</p>
+
+<h2>Use Deno's cooldown locally</h2>
+
+<p>For the local test cache, <a href="https://docs.deno.com/runtime/reference/cli/">Deno</a> has its own flag (unstable in Deno 2.x) that accepts minutes, an ISO-8601 duration, or a date:</p>
+
+{% highlight shell %}
+deno cache --min-dep-age=P14D supabase/functions/*/index.ts
+deno test --cached-only
+{% endhighlight %}
+
+<p>That only covers your machine. The deploy still resolves whatever the imports say, so the exact pins are what actually hold the cooldown in production.</p>

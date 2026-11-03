@@ -1,6 +1,11 @@
 <!-- Bootstrap 5.3.8 Bundle (includes Popper) -->
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/js/bootstrap.bundle.min.js" integrity="sha384-FKyoEForCGlyvwx9Hj09JcYn3nv7wiPVlz7YYwJrWVcXK/BmnVDxM+D2scQbITxI" crossorigin="anonymous" defer></script>
 
+<!-- Copy button cloned onto code blocks by blog.js -->
+<template id="code-copy-template">
+  <button type="button" class="code-copy" aria-label="Copy code" title="Copy code"><span class="code-copy__copy">{% include icons/copy.svg %}</span><span class="code-copy__check">{% include icons/check.svg %}</span></button>
+</template>
+
 <!-- Theme JavaScript -->
 <script src="{{ "/js/blog.js" | prepend: site.baseurl }}" defer></script>
 

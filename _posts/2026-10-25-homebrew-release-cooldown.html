@@ -1,0 +1,169 @@
+---
+layout: post
+title: "Homebrew Release Cooldown Without Third-Party Tools"
+subtitle: "Homebrew has no minimum release age setting. Here is how I keep Homebrew and its taps 14 days behind upstream with git, brew.env, and a small script."
+date: 2026-10-25 08:00:00
+categories: [how-to, security]
+series: package-cooldowns
+series_part: 2
+---
+
+<p><a href="/posts/why-i-wait-two-weeks-to-install-packages/">The first post in this series</a> covers why I wait two weeks before installing any new release. Homebrew has no built-in setting to handle this, so what do we do?</p>
+
+<h2>Why Homebrew doesn't have a cooldown setting</h2>
+
+<p>This isn't an oversight. Homebrew has turned it down on purpose, more than once. Feature requests for a minimum age on <code>brew install</code> and <code>brew upgrade</code> (<a href="https://github.com/Homebrew/brew/issues/21421">#21421</a>) and for a global "minimum-release age" setting (<a href="https://github.com/Homebrew/brew/issues/22659">#22659</a>) were both closed as not planned. The reasoning is written up in Homebrew's <a href="https://docs.brew.sh/Homebrew-Security-and-Supply-Chain#cooldowns-on-riskier-ecosystems">security and supply chain docs</a>:</p>
+
+<blockquote>
+  <p>A blanket cooldown would trade a small, speculative reduction in supply-chain risk for a real, across-the-board delay in shipping critical fixes.</p>
+</blockquote>
+
+<p>That is a fair argument for the default. It just doesn't stop me from choosing a different tradeoff on my own machine.</p>
+
+<h2>My solution: lag the tap metadata</h2>
+
+<p>Brew can only install what its formula and cask definitions describe. Those definitions are git clones on disk. If I keep the clones 14 days behind upstream, everything brew sees (<code>install</code>, <code>upgrade</code>, <code>outdated</code>, <code>deps</code>, <code>brew bundle</code>) is at least 14 days old.</p>
+
+<p>That takes three pieces: stop brew from refreshing itself, a script that moves the clones, and a shell function so <code>brew update</code> uses the script.</p>
+
+<h3>1. Create ~/.homebrew/brew.env</h3>
+
+{% highlight bash %}
+HOMEBREW_NO_INSTALL_FROM_API=1
+HOMEBREW_NO_AUTO_UPDATE=1
+HOMEBREW_NO_INSTALL_UPGRADE=1
+{% endhighlight %}
+
+<p><code>HOMEBREW_NO_INSTALL_FROM_API</code> is the important one: it makes brew read the local tap clones instead of the live API, which would ignore the lag.</p>
+
+<h3>2. Add ~/bin/brew-update-lagged</h3>
+
+<p>It resets every tap to the newest commit older than 14 days, and Homebrew itself to the newest release tag older than 14 days.</p>
+
+{% highlight zsh %}
+#!/bin/zsh
+set -euo pipefail
+
+BREW=/opt/homebrew/bin/brew
+BREW_REPO=/opt/homebrew
+CORE=$BREW_REPO/Library/Taps/homebrew/homebrew-core
+days=${BREW_LAG_DAYS:-14}
+
+# Colored box on a terminal, plain text in logs and pipes
+boxed() {
+  local color=$1 msg=$2
+  if [[ -t 2 ]]; then
+    local line=${(l:${#msg}+2::─:)}
+    print -u2 "\e[${color}m┌${line}┐\n│ ${msg} │\n└${line}┘\e[0m"
+  else
+    print -u2 -- "$msg"
+  fi
+}
+
+banner() {
+  local when=$(git -C "$CORE" log -1 --format=%ct)
+  local age=$(( ($(date +%s) - when) / 86400 ))
+  local ver=$(git -C "$BREW_REPO" describe --tags)
+  if (( age < days )); then
+    boxed 31 "brew: COOLDOWN OFF, formulae are only $age days old (want $days). Run 'brew update' to restore."
+  else
+    boxed 32 "brew: ${days}-day cooldown, formulae as of $(date -r "$when" +%F) ($age days old), Homebrew $ver"
+  fi
+}
+
+case ${1:-} in
+  --banner) banner; exit 0 ;;
+  --days)   days=${2:?--days needs a number} ;;
+esac
+cutoff=$(( $(date +%s) - days * 86400 ))
+
+repos=("$BREW_REPO")
+for tap in $($BREW tap); do repos+=("$($BREW --repository "$tap")"); done
+
+for repo in $repos; do
+  if [[ -n $(git -C "$repo" status --porcelain --untracked-files=no) ]]; then
+    echo "skip $repo: has local changes"; continue
+  fi
+  upstream=$(git -C "$repo" rev-parse --abbrev-ref --symbolic-full-name '@{u}')
+
+  if [[ $repo == $BREW_REPO ]]; then
+    # Homebrew itself: newest release tag older than the cutoff
+    git -C "$repo" fetch --quiet --tags origin
+    tag=$(git -C "$repo" for-each-ref --sort=-creatordate \
+            --format='%(creatordate:unix) %(refname:short)' 'refs/tags/[0-9]*' |
+          awk -v c="$cutoff" '$1 <= c { print $2; exit }') || true
+    [[ -n $tag ]] || continue
+    target=$(git -C "$repo" rev-parse "$tag^{commit}")
+  else
+    # Taps: newest mainline commit older than the cutoff
+    git -C "$repo" fetch --quiet origin
+    target=$(git -C "$repo" rev-list -1 --first-parent --before="@$cutoff" "$upstream")
+  fi
+  [[ -n $target ]] || continue
+
+  git -C "$repo" reset --quiet --hard "$target"
+  echo "$repo -> $(git -C "$repo" log -1 --format=%cs "$target"), $(git -C "$repo" rev-list --count "$target..$upstream") commits held back"
+done
+
+banner
+$BREW outdated || true
+{% endhighlight %}
+
+<p>Then make it executable:</p>
+
+{% highlight bash %}
+chmod +x ~/bin/brew-update-lagged
+{% endhighlight %}
+
+<h3>3. Add a brew function to your shell rc</h3>
+
+<p>Put it in whichever rc file your terminal actually loads (<code>~/.bashrc</code>, <code>~/.zshrc</code>, etc) and source the file again.</p>
+
+{% highlight bash %}
+brew() {
+  case "$1" in
+    update|update-reset) shift; "$HOME/bin/brew-update-lagged" "$@" ;;
+    install|reinstall|upgrade|outdated|bundle) "$HOME/bin/brew-update-lagged" --banner; command brew "$@" ;;
+    *) command brew "$@" ;;
+  esac
+}
+{% endhighlight %}
+
+<h2>Usage</h2>
+
+<p>Nothing changes. You use brew exactly the way you already do:</p>
+
+{% highlight bash %}
+brew update        # moves the taps to 14 days ago instead of today
+brew upgrade
+brew install <pkg>
+{% endhighlight %}
+
+<p>The only difference is a banner before <code>install</code>, <code>upgrade</code>, and <code>outdated</code>, so you know the cooldown is on:</p>
+
+{% highlight text %}
+┌─────────────────────────────────────────────────────────────────────────────────┐
+│ brew: 14-day cooldown, formulae as of 2026-10-11 (14 days old), Homebrew 7.0.10 │
+└─────────────────────────────────────────────────────────────────────────────────┘
+{% endhighlight %}
+
+<p>If the taps are ever less than 14 days old, it turns red and says <code>COOLDOWN OFF</code>.</p>
+
+<p>For an urgent fix, override the cooldown, upgrade the one package, and go back:</p>
+
+{% highlight bash %}
+~/bin/brew-update-lagged --days 0   # jump to latest, banner goes red
+brew upgrade <pkg>
+brew update                         # back to the lagged view
+{% endhighlight %}
+
+<h2>Caveats</h2>
+
+<ul>
+  <li><strong>Security fixes wait too.</strong> That is exactly the tradeoff the maintainers warn about. Use the override above when a fix matters.</li>
+  <li><strong>Casks can break.</strong> They download vendor URLs, and some vendors delete old versions or serve a <code>:latest</code> URL. A 14-day-old cask may 404 or fail its checksum.</li>
+  <li><strong><code>brew reinstall</code> can downgrade.</strong> Upgrade won't, but reinstalling a package that is newer than the lagged view installs the older version.</li>
+  <li><strong><code>--HEAD</code> skips the cooldown.</strong> It builds from upstream git.</li>
+  <li><strong>Local clones are slower</strong> than the API.</li>
+  <li><strong>It isn't tamper-proof.</strong> A script calling <code>/opt/homebrew/bin/brew update</code> directly skips the wrapper and moves the taps to latest until my next lagged update. The red banner will at least tell me. It's a default, not a lock.</li>
+</ul>
