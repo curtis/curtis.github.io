@@ -1,0 +1,76 @@
+---
+layout: post
+date: 2026-11-12 08:00:00
+title: "Postgres SET Clause Stops SQL Function Inlining"
+subtitle: "A SET search_path line on a SQL function stopped Postgres from inlining it, and a fast search turned into a sequential scan."
+categories: [postgres, performance, gotchas]
+---
+
+<p>A search query started timing out. Nothing in it had changed, the table had indexes on every column it filtered by, and both indexes were being ignored. The cause was one line on a SQL function: <code>set search_path = ''</code>.</p>
+
+<h2>The setup</h2>
+
+<p>The search filter lived in a SQL function, and the query called it in its <code>WHERE</code> clause:</p>
+
+{% highlight sql %}
+create function matches(l listings, q text, filters jsonb)
+returns boolean
+language sql stable
+set search_path = ''
+as $$ select ... $$;
+
+select * from listings l
+where matches(l, q, filters);
+{% endhighlight %}
+
+<h2>How to tell a function wasn't inlined</h2>
+
+<p><code>EXPLAIN ANALYZE</code> showed this:</p>
+
+{% highlight text %}
+Seq Scan on listings l
+  Filter: matches(l.*, ''::text, '{...}'::jsonb)
+Execution Time: 4926.214 ms
+{% endhighlight %}
+
+<p>The function name in the <code>Filter</code> line is the giveaway. When Postgres inlines a simple SQL function, it pastes the body into the query, and the planner sees the real conditions and can use indexes. Here it only sees a function call, so it runs it on every row.</p>
+
+<h2>Why</h2>
+
+<p>Postgres never inlines a SQL function that has a <code>SET</code> clause. The <code>search_path</code> line had been added as general hardening, since Supabase's linter recommends it. With a few thousand rows nobody noticed. Once the table grew, the query went past the timeout.</p>
+
+<h2>The fix</h2>
+
+<p>Remove the <code>SET</code> line and put the schema name on everything inside the function (<code>public.listings</code>, <code>pg_catalog.websearch_to_tsquery</code>) instead:</p>
+
+{% highlight sql %}
+create or replace function matches(l listings, q text, filters jsonb)
+returns boolean
+language sql stable
+as $$ select ... $$;
+{% endhighlight %}
+
+<p>The same query then used the index:</p>
+
+{% highlight text %}
+Index Scan using listings_status_idx on listings l
+Execution Time: 7.530 ms
+{% endhighlight %}
+
+<p>Pinning <code>search_path</code> matters most for <code>SECURITY DEFINER</code> functions, which run with the owner's rights. A helper that runs with the caller's rights and is meant to be inlined is better off with the schema written into each name.</p>
+
+<h2>Test for it</h2>
+
+<p>The query returned the right rows the whole time, so no ordinary test would catch this. A quick check that the function stays inlinable:</p>
+
+{% highlight sql %}
+do $$
+begin
+  assert (select proconfig is null from pg_proc where proname = 'matches'),
+    'matches() must not have a SET clause, or it will not be inlined';
+end $$;
+{% endhighlight %}
+
+<h2>Takeaway</h2>
+
+<p>If a function shows up by name in the <code>Filter</code> line of your <code>EXPLAIN</code>, it wasn't inlined. Any <code>SET</code> clause on a SQL function will do that.</p>
