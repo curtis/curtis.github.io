@@ -1,0 +1,82 @@
+---
+layout: post
+date: 2026-11-09 08:00:00
+title: "Rails Spec Fails Only on Sundays: beginning_of_week"
+subtitle: "A spec can pass six days a week and fail on Sundays when a factory uses 1.week.from_now.beginning_of_week."
+categories: [rails, testing, gotchas]
+---
+
+<p>I had a Rails spec that passed six days a week and failed only on Sundays. On a Sunday, RSpec reported this:</p>
+
+{% highlight text %}
+Failure/Error: expect(account.can_attend?(event)).to be false
+
+  expected false
+       got true
+{% endhighlight %}
+
+<p>The example stubs the membership to end tomorrow and expects the account to miss the event, which only works if the event starts more than a day from now:</p>
+
+{% highlight ruby %}
+# spec/models/account_spec.rb
+it "is false when the membership ends before the event" do
+  allow(account.membership).to receive(:ends_at).and_return(1.day.from_now)
+
+  expect(account.can_attend?(event)).to be false
+end
+{% endhighlight %}
+
+<h2>What it means when a spec fails only on Sundays</h2>
+
+<p>The failure says <code>can_attend?</code> returned <code>true</code>, and it was right to. Here is the method:</p>
+
+{% highlight ruby %}
+# app/models/account.rb
+# A member can attend if their membership lasts through the day of the event.
+def can_attend?(event)
+  membership.ends_at.to_date >= event.starts_on
+end
+{% endhighlight %}
+
+<p>On a Sunday the membership ends on the day of the event, not before it, and the <code>&gt;=</code> is satisfied. The spec's setup is what broke: on a Sunday it no longer says what the example's name says. It isn't flaky, it just gets its bad input once a week.</p>
+
+<p>Two things keep it hidden. CI rarely runs on a Sunday, so an example like this can sit in the suite for weeks before it first runs on one (mine took a month). And "Sunday" means Sunday in <code>Time.zone</code>: if your app's time zone is UTC, that starts on Saturday afternoon or evening in US time zones, so the red build shows up after a Saturday evening push and looks like that push caused it.</p>
+
+<h2>Why <code>1.week.from_now.beginning_of_week</code> is tomorrow on a Sunday</h2>
+
+<p>Here is the factory behind <code>event</code>:</p>
+
+{% highlight ruby %}
+# spec/factories/events.rb
+FactoryBot.define do
+  factory :event do
+    starts_on { 1.week.from_now.beginning_of_week }
+  end
+end
+{% endhighlight %}
+
+<p><code>1.week.from_now.beginning_of_week</code> reads like "a week from now," but it is the Monday of the week that contains the day one week from now. Rails weeks start on Monday by default (<a href="https://api.rubyonrails.org/classes/Date.html#method-c-beginning_of_week"><code>Date.beginning_of_week</code></a> is <code>:monday</code>), so how far away that Monday is depends on the weekday the code runs. On a Monday it is 7 days away. It loses a day for every day after that: 6 on a Tuesday, 2 on a Saturday, 1 on a Sunday.</p>
+
+<p>On a Sunday that Monday is tomorrow, and <code>1.day.from_now</code> is that same Monday. The spec assumed the event is more than a day away. The factory only makes that true six days out of seven.</p>
+
+<h3>The fix: derive the date from the record</h3>
+
+<p>The assertion is about the event, so compute the date from the event instead of from now:</p>
+
+{% highlight ruby %}
+it "is false when the membership ends before the event" do
+  allow(account.membership).to receive(:ends_at).and_return((event.starts_on - 1.day).end_of_day)
+
+  expect(account.can_attend?(event)).to be false
+end
+
+it "is true when the membership ends after the event" do
+  allow(account.membership).to receive(:ends_at).and_return((event.starts_on + 1.day).beginning_of_day)
+
+  expect(account.can_attend?(event)).to be true
+end
+{% endhighlight %}
+
+<p>The first membership ends at the end of the day before the event, the latest it can end and still miss it. The second ends at the start of the day after the event. Both dates come from <code>event.starts_on</code>, so neither depends on the weekday the suite runs.</p>
+
+<p><strong>When a spec needs a date before or after another record's date, derive it from that record.</strong></p>
