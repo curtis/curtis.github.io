@@ -55,7 +55,7 @@ heroku:
   description: Deploying and running apps on Heroku -- buildpacks, dynos, and platform-specific gotchas.
 
 how-to:
-  name: How-To
+  name: How To
   description: Practical guides and quick tips for solving specific problems.
 
 testing:
@@ -89,3 +89,47 @@ supabase:
 security:
   name: Security
   description: Supply-chain attacks, package cooldowns, and keeping dependencies from becoming the way in.
+
+macos:
+  name: macOS
+  description: macOS development, sandboxing, and system quirks.
+
+safari:
+  name: Safari
+  description: Safari, WebKit, and Safari web extensions.
+
+debugging:
+  name: Debugging
+  description: Tracking down bugs and the techniques that found them.
+
+performance:
+  name: Performance
+  description: Making slow queries and code fast again.
+
+typescript:
+  name: TypeScript
+  description: TypeScript code, types, and tooling.
+
+scraping:
+  name: Scraping
+  description: Collecting data from websites politely and reliably.
+
+capybara:
+  name: Capybara
+  description: Capybara system tests and their gotchas.
+
+jekyll:
+  name: Jekyll
+  description: Building and extending this Jekyll blog.
+
+ai:
+  name: AI
+  description: AI tools, LLMs, and making content work with them.
+
+php:
+  name: PHP
+  description: PHP code, testing, and tooling.
+
+css:
+  name: CSS
+  description: Layout, styling, and browser rendering quirks.
