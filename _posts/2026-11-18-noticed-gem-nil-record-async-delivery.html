@@ -1,0 +1,62 @@
+---
+layout: post
+date: 2026-11-18 08:00:00
+title: "Guarding noticed Deliveries Against Deleted Records"
+subtitle: "When a Booking disappears between enqueue and delivery, noticed's async jobs crash on nil.starts_at. Here's the guard and the test pattern to match."
+categories: [rails, debugging, testing, gotchas]
+---
+
+<p>Production lit up with thousands of <code>NoMethodError: undefined method 'starts_at' for nil</code>, all from an SMS notifier. The app uses the <a href="https://github.com/excid3/noticed">noticed</a> gem (v2) to send notifications by email, push, and SMS. The notifier looked fine. The booking it referenced had been deleted.</p>
+
+<h2>What was happening</h2>
+
+<p>The notifier built the SMS body from the booking:</p>
+
+{% highlight ruby %}
+def sms_options(notification)
+  super.merge(
+    body: "You're booked for #{I18n.l notification.record.starts_at}.",
+    to:   notification.recipient.phone_number
+  )
+end
+{% endhighlight %}
+
+<p>Deliveries run in background jobs. Between enqueueing the notification and running the SMS job, the user deleted their booking, so <code>notification.record</code> was nil. The job retried over and over, and one deleted booking turned into a wall of errors.</p>
+
+<h2>The fix</h2>
+
+<p>noticed checks each delivery's <code>if:</code> condition inside the job, when it runs. That's the moment you know whether the record still exists. A base notifier can add the check to every channel:</p>
+
+{% highlight ruby %}
+class ApplicationNotifier < Noticed::Event
+  def self.deliver_by(name, options = {})
+    super do |config|
+      yield config if block_given?
+
+      original_if = config[:if]
+      config.if = lambda do
+        recipient.present? &&
+          (event.record_id.nil? || record.present?) &&
+          (original_if.nil? || instance_exec(&original_if))
+      end
+    end
+  end
+end
+{% endhighlight %}
+
+<p>Checking <code>record_id</code> matters. Some notifications never have a record, and those should still go out. If <code>record_id</code> is set but <code>record</code> is nil, the record was deleted, so the delivery is skipped. No error, no retry.</p>
+
+<h2>Testing it</h2>
+
+<p>To reproduce the bug in a test, perform the jobs twice with the delete in between:</p>
+
+{% highlight ruby %}
+BookingNotifier.with(record: booking).deliver(user)
+perform_enqueued_jobs   # EventJob enqueues the delivery jobs
+booking.destroy
+perform_enqueued_jobs   # delivery jobs run with the record gone
+{% endhighlight %}
+
+<h2>Takeaway</h2>
+
+<p>Records can disappear before a background delivery runs, so check for them when the job runs, not when it's enqueued.</p>
