@@ -1,0 +1,63 @@
+---
+layout: post
+date: 2026-11-21 08:00:00
+title: "Brakeman --ensure-latest Fails CI With a Cooldown"
+subtitle: "Brakeman's --ensure-latest check exits 5 the day a new release ships. Here's a bin/brakeman that only demands versions older than 14 days."
+categories: [rails, security, gotchas]
+series: package-cooldowns
+series_part: 6
+---
+
+<p>My CI scan job went red with no security warning at all. The only output was <code>Brakeman 8.1.0 is not the latest version 8.1.1</code> and exit code 5. Brakeman 8.1.1 had been released the day before, and the Rails 8 default <code>bin/brakeman</code> binstub runs with <code>--ensure-latest</code>, so any newer Brakeman fails the build.</p>
+
+<p>That's a problem if you follow a <a href="/posts/why-i-wait-two-weeks-to-install-packages/">package cooldown policy</a>. My rule is that I never use a version published less than 14 days ago, in any ecosystem. The cooldown forbids upgrading to 8.1.1, and <code>--ensure-latest</code> demands it. CI would stay red for two weeks.</p>
+
+<h2>Checking for updates past the cooldown</h2>
+
+<p>What I wanted was "fail if the installed version is older than the newest version that is past the cooldown." The binstub can ask the <a href="https://guides.rubygems.org/rubygems-org-api/">RubyGems API</a> for Brakeman's versions, filter out prereleases and anything younger than 14 days, and compare:</p>
+
+{% highlight ruby %}
+#!/usr/bin/env ruby
+require "rubygems"
+require "bundler/setup"
+require "json"
+require "net/http"
+require "time"
+
+COOLDOWN = 14 * 24 * 60 * 60
+
+begin
+  response = Net::HTTP.get_response(URI("https://rubygems.org/api/v1/versions/brakeman.json"))
+  raise "rubygems.org answered #{response.code}" unless response.is_a?(Net::HTTPSuccess)
+
+  eligible = JSON.parse(response.body)
+    .reject { |v| v["prerelease"] || Time.now - Time.parse(v["created_at"]) < COOLDOWN }
+    .map { |v| Gem::Version.new(v["number"]) }.max
+  installed = Gem.loaded_specs.fetch("brakeman").version
+  if eligible && installed < eligible
+    warn "Brakeman #{installed} is behind #{eligible}, the newest version past the 14-day cooldown"
+    exit 5
+  end
+rescue StandardError => e
+  warn "Couldn't check for a newer Brakeman (#{e.message}); scanning anyway"
+end
+
+load Gem.bin_path("brakeman", "brakeman")
+{% endhighlight %}
+
+<p>A few details matter here:</p>
+
+<ul>
+  <li>It exits 5, the same code <code>--ensure-latest</code> uses, so anything that already treats that code specially keeps working.</li>
+  <li>Prereleases are skipped, so a release candidate never becomes the bar you're held to.</li>
+  <li>If RubyGems can't be reached, or the response isn't a 200, it warns and scans anyway. A network blip shouldn't block a deploy, and the scan itself is the part that protects you.</li>
+  <li>The final line loads the real Brakeman executable, so all the normal options still work.</li>
+</ul>
+
+<p>On the day 8.1.1 came out, 8.1.0 was the newest eligible version, so CI stayed green. Once 8.1.1 is 14 days old, the same job fails until I bump it, which is the behavior I wanted from <code>--ensure-latest</code> in the first place. If you hold your other gems back the same way, my post on a <a href="/posts/bundler-gem-cooldown-minimum-release-age/">two-week gem cooldown for Ruby projects</a> covers the lockfile side.</p>
+
+<h2>Takeaway</h2>
+
+<p>"Always latest" checks and cooldown policies contradict each other, and the contradiction only shows up on release day, when a build that was green yesterday goes red for no reason you can act on. Have the freshness check skip anything still in the cooldown, instead of choosing one rule over the other.</p>
+
+<p>Brakeman is just the case I hit. Any tool that refuses to run when it's out of date, such as a linter or scanner, has the same conflict, and the same fix: compare against the newest version past the cooldown, not the newest version.</p>
