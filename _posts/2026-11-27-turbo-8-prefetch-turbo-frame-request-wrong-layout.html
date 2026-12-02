@@ -1,0 +1,62 @@
+---
+layout: post
+date: 2026-11-27 08:00:00
+title: "Turbo 8 Prefetch Breaks turbo_frame_request? Layouts"
+subtitle: "Turbo 8 link prefetch can hand a frame the response meant for the full page. Why turbo_frame_request? branching fails, and how to fix it."
+categories: [rails, gotchas, javascript]
+---
+
+<p>I had a Rails 8 modal that sometimes showed the wrong markup. The modal loads a <code>&lt;turbo-frame&gt;</code> and my view branches on <code>turbo_frame_request?</code>, but the frame was rendering the full page layout instead of the compact one. My system tests never caught it. The cause turned out to be Turbo 8's link prefetching.</p>
+
+<h2>The setup</h2>
+
+<p>A pricing modal contains an empty frame. A Stimulus controller intercepts clicks on any link to <code>/plans</code>, opens a <code>&lt;dialog&gt;</code>, and points the frame at the link:</p>
+
+{% highlight js %}
+// plans_modal_controller.js
+open(event) {
+  event.preventDefault()
+  this.dialogTarget.showModal()
+  this.frameTarget.src = event.currentTarget.href
+}
+{% endhighlight %}
+
+<p>The <code>/plans</code> view renders a compact list inside the frame and a full card layout on the standalone page. Turbo sends a <code>Turbo-Frame</code> request header on frame loads, so the view asks Rails:</p>
+
+{% highlight erb %}
+<turbo-frame id="plans">
+  <% if turbo_frame_request? %>
+    <%= render "plans/compact", plans: @plans %>
+  <% else %>
+    <%= render "plans/cards", plans: @plans %>
+  <% end %>
+</turbo-frame>
+{% endhighlight %}
+
+<p>Both branches wrap their output in the same frame id, so Turbo can pull the matching frame out of a response for the full page too.</p>
+
+<h2>Why turbo_frame_request? returns false on a frame load</h2>
+
+<p>Turbo 8 prefetches a link's page when you hover it. That prefetch is a normal page visit, so it has no <code>Turbo-Frame</code> header, and Rails renders the full card layout. Then you click. The frame sets its <code>src</code> to the same URL, and Turbo's <code>turbo:before-fetch-request</code> handler looks for a prefetched response before hitting the network.</p>
+
+<p>That check only asks whether the request is a GET and not a form, so frame loads qualify. The frame gets the cached response for the full page, which was rendered without the frame header, extracts the <code>&lt;turbo-frame id="plans"&gt;</code> from it, and shows the card layout inside my modal.</p>
+
+<p>My tests never saw this because Capybara clicks without hovering first, so nothing was ever prefetched. Adding a hover and a short wait before the click reproduced it:</p>
+
+{% highlight ruby %}
+find_link("See plans").hover
+sleep 0.3 # give the prefetch time to start
+click_link "See plans"
+{% endhighlight %}
+
+<h2>The fix: give the frame its own URL</h2>
+
+<p>Prefetches are keyed by URL, so a different URL can't hit the cache. Add a param in the Stimulus controller, and branch on <code>params[:modal]</code> in the view instead of the header:</p>
+
+{% highlight js %}
+const url = new URL(event.currentTarget.href)
+url.searchParams.set("modal", "1")
+this.frameTarget.src = url.toString()
+{% endhighlight %}
+
+<p>If the frame and the page can share the same markup, drop the <code>turbo_frame_request?</code> branch entirely and the problem goes away.</p>
