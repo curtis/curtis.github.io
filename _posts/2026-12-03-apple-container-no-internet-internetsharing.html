@@ -1,0 +1,74 @@
+---
+layout: post
+date: 2026-12-03 08:00:00
+title: "Apple container CLI No Internet on macOS 27.2.1"
+subtitle: "Apple containers on the default network lost DNS and internet because InternetSharing stopped building the NAT bridge."
+categories: [gotchas, how-to, macos]
+---
+
+<p>I have a tool that runs things in Apple containers using the <code>container</code> CLI. Its containers reach the internet through a small tinyproxy container on the <code>default</code> network. One day every clone through that proxy failed:</p>
+
+{% highlight text %}
+fatal: unable to access 'https://github.com/example/app.git/': CONNECT tunnel failed, response 500
+{% endhighlight %}
+
+<p>curl said the same thing in its own words:</p>
+
+{% highlight text %}
+curl: (56) CONNECT tunnel failed, response 500
+{% endhighlight %}
+
+<p>The proxy's log showed the real problem. It couldn't resolve anything:</p>
+
+{% highlight text %}
+ERROR     opensock: Could not retrieve address info for github.com:443: Temporary failure in name resolution
+{% endhighlight %}
+
+<p>Anything else on the <code>default</code> network failed the same way, like Python tools trying to fetch rules:</p>
+
+{% highlight text %}
+Failed to resolve 'semgrep.dev' ([Errno -3] Temporary failure in name resolution)
+{% endhighlight %}
+
+<p>No gateway, no DNS, no internet, for every container on that network.</p>
+
+<p>This was <code>container</code> 1.7.1 on macOS 27.2.1. If your Apple container has no internet or can't resolve DNS on the default network, this may be your problem too.</p>
+
+<h2>What I tried that didn't work</h2>
+
+<p>Quite a lot, and none of it helped:</p>
+
+<ul>
+  <li>Rebooting, more than once.</li>
+  <li>Uninstalling the container runtime with <code>-d</code> (delete data) and reinstalling clean.</li>
+  <li>Quitting OrbStack.</li>
+  <li>Removing a custom <code>pf</code> firewall anchor.</li>
+</ul>
+
+<p>The last one fooled me. Networking came back right after I removed the pf rules, so I blamed the firewall. It broke again later with no firewall at all. That recovery was coincidence.</p>
+
+<h2>The fix: restart InternetSharing and the container service</h2>
+
+<p>The <code>default</code> network relies on the macOS <code>InternetSharing</code> daemon for its NAT, and the daemon had stopped setting it up. Kill it (launchd starts it again), then restart the container system service:</p>
+
+{% highlight bash %}
+sudo killall InternetSharing
+container system stop
+container system start
+{% endhighlight %}
+
+<p>After that, DNS resolved and networking held up through ten minutes of testing. It stayed working.</p>
+
+<h3>Check for it automatically</h3>
+
+<p>I got tired of diagnosing this by hand, so my tool's setup check now runs a quick probe:</p>
+
+{% highlight bash %}
+container run --rm --network default alpine sh -c 'getent hosts registry.npmjs.org'
+{% endhighlight %}
+
+<p>If that fails, it offers to run the <code>killall InternetSharing</code> and the service restart. Resolving a real hostname is a better probe than pinging the gateway, because it exercises the NAT and DNS together.</p>
+
+<h2>A related gotcha: containers on two networks</h2>
+
+<p>One more thing I hit on the same setup. A container attached to two networks came up broken if another container had already used the second network since the service started. Restarting the service with nothing running and starting the container on two networks first avoided it. There is also a known report of replies being misrouted for minutes after a service restart, tracked in <a href="https://github.com/apple/container/issues/2577">apple/container issue #2577</a>. If networking looks flaky right after a restart, give it a moment before you start changing things.</p>
