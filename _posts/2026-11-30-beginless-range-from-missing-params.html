@@ -1,0 +1,69 @@
+---
+layout: post
+date: 2026-11-30 08:00:00
+title: "RangeError: Beginless Range from a Missing Rails Param"
+subtitle: "A missing param turns params[:start]..params[:end] into a beginless range. ActiveRecord accepts it, but Range#first raises."
+categories: [rails, ruby, gotchas]
+---
+
+<p>A JSON endpoint that feeds a calendar raised this:</p>
+
+{% highlight text %}
+RangeError: cannot get the first element of beginless range
+{% endhighlight %}
+
+<p>The range came straight from the request, and the request had no <code>start</code>:</p>
+
+{% highlight ruby %}
+range = params[:start]..params[:end]
+{% endhighlight %}
+
+<h2>What it means</h2>
+
+<p>The range has no beginning. A missing param is <code>nil</code>, and <code>nil..x</code> is valid Ruby: the <a href="https://docs.ruby-lang.org/en/3.4/Range.html">Range docs</a> call it a beginless range. Ruby has had them since 2.7, and endless ranges (<code>x..nil</code>) since 2.6. Building one doesn't raise. Asking it for its first element does (Ruby 3.4.10):</p>
+
+{% highlight ruby %}
+range = nil.."2026-10-31"   # => .."2026-10-31"
+
+range.begin   # => nil
+range.end     # => "2026-10-31"
+range.first   # RangeError: cannot get the first element of beginless range
+{% endhighlight %}
+
+<p>A missing <code>end</code> is the mirror image. <code>"2026-10-01"..nil</code> is an endless range, and <code>last</code> raises <code>cannot get the last element of endless range</code>.</p>
+
+<h2>Why it happens</h2>
+
+<p>Nothing stops the range on its way in. Ruby builds it. <code>range.present?</code> is true, because every Range is present, even <code>nil..nil</code>. And ActiveRecord accepts it, turning the open end into a one-sided comparison (ActiveRecord 7.1.5.2 on PostgreSQL):</p>
+
+{% highlight ruby %}
+puts Event.where(starts_on: nil.."2026-10-31").to_sql
+# SELECT "events".* FROM "events" WHERE "events"."starts_on" <= '2026-10-31'
+{% endhighlight %}
+
+<p>So <code>where(starts_on: params[:start]..params[:end])</code> never raises, and the expression reads as safe. It breaks when anything else reads the range with <code>first</code> or <code>last</code>, or iterates it. The error is raised there, nowhere near the line that built the range.</p>
+
+<p>It doesn't matter that your own JavaScript always sends both params. The endpoint answers any request, and it takes one without them.</p>
+
+<h2>The fix</h2>
+
+<p>Give each end of the range a default:</p>
+
+{% highlight ruby %}
+def date_range
+  start_date = parse_date(params[:start]) || Date.current.beginning_of_month
+  end_date   = parse_date(params[:end]) || Date.current.end_of_month
+
+  start_date..end_date
+end
+
+def parse_date(value)
+  Date.iso8601(value.to_s)
+rescue ArgumentError
+  nil
+end
+{% endhighlight %}
+
+<p><code>parse_date</code> returns <code>nil</code> for a missing, blank or invalid value (<code>Date::Error</code> is an <code>ArgumentError</code>), so that end falls back to its default and the range always has two real ends. The current month suits a calendar. For other endpoints, answering with a 400 is just as valid.</p>
+
+<p>And when you're handed a range you didn't build, read it with <code>begin</code> and <code>end</code>. They return <code>nil</code> for an open end. <code>first</code> and <code>last</code> raise.</p>
