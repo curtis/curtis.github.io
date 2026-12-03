@@ -1,0 +1,46 @@
+---
+layout: post
+date: 2026-12-18 08:00:00
+title: "Timeout Around playwright install --with-deps Backfires"
+subtitle: "Wrapping a stalled playwright install --with-deps in timeout leaves apt running and the retry fails on the dpkg lock."
+categories: [testing, gotchas, how-to]
+---
+
+<p>A GitHub Actions job hung for over an hour on <code>npx playwright install --with-deps webkit</code>. The apt download from the Ubuntu mirror stalled, and nothing ever timed out. Wrapping the install in <code>timeout</code> with one retry didn't help. The retry failed right away because it couldn't get the dpkg lock.</p>
+
+<h2>Why timeout didn't release the dpkg lock</h2>
+
+<p><code>timeout</code> sends its signal to its direct child only. Here that was <code>npx</code>. But <code>--with-deps</code> makes Playwright run <code>apt-get</code> through <code>sudo</code>, and that process is not killed when <code>npx</code> dies. It keeps running (still stalled on the download) and holds the dpkg lock.</p>
+
+<h2>Kill apt, repair dpkg, and give apt its own timeouts</h2>
+
+<p>I made three changes. First, tell apt to give up on stalled connections and retry on its own, so it fails instead of hanging.</p>
+
+{% highlight bash %}
+printf 'Acquire::http::Timeout "30";\nAcquire::Retries "3";\n' | sudo tee /etc/apt/apt.conf.d/99ci >/dev/null
+{% endhighlight %}
+
+<p>Second, if the first attempt times out, kill any leftover apt and dpkg processes and repair dpkg before the retry.</p>
+
+{% highlight bash %}
+install() { timeout 3m npx playwright install --with-deps webkit; }
+install || { sudo pkill -9 -f 'apt-get|dpkg' || true; sudo dpkg --configure -a; install; }
+{% endhighlight %}
+
+<p>Third, put limits on the workflow itself, with <code>timeout-minutes: 7</code> on the install step and <code>timeout-minutes: 10</code> on every job.</p>
+
+{% highlight yaml %}
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Install Playwright browsers
+        timeout-minutes: 7
+        run: |
+          printf 'Acquire::http::Timeout "30";\nAcquire::Retries "3";\n' | sudo tee /etc/apt/apt.conf.d/99ci >/dev/null
+          install() { timeout 3m npx playwright install --with-deps webkit; }
+          install || { sudo pkill -9 -f 'apt-get|dpkg' || true; sudo dpkg --configure -a; install; }
+{% endhighlight %}
+
+<p>The step limit covers two 3 minute attempts plus cleanup. The default <code>timeout-minutes</code> for a GitHub Actions job is <a href="https://docs.github.com/en/actions/writing-workflows/workflow-syntax-for-github-actions#jobsjob_idtimeout-minutes">360 minutes</a>, which is how a stalled download ate more than an hour of runner time.</p>
