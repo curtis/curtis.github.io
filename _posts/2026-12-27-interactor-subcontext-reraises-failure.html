@@ -1,0 +1,98 @@
+---
+layout: post
+date: 2026-12-27 08:00:00
+title: "Interactor's call Still Raises When a Nested Interactor Fails"
+subtitle: "A context.fail! inside an interactor called with its own hash can turn into a 500, even when the organizer is called with .call."
+categories: [ruby, rails, gotchas]
+---
+
+<p>An app using the <a href="https://github.com/collectiveidea/interactor">interactor gem</a> had an interactor that rescued an exception and called <code>context.fail!</code> to return a friendly failure. The controller called the organizer with <code>.call</code>, which isn't supposed to raise. Yet production showed a 500, with an <code>Interactor::Failure</code> in the error tracker and an <code>InvalidTransition</code> as its cause.</p>
+
+<h2>The setup</h2>
+
+<p>The organizer chains a few interactors over a shared context.</p>
+
+{% highlight ruby %}
+class UpdateAccount
+  include Interactor::Organizer
+  organize SaveAccount, ResolveChangeRequest, SubmitForReview
+end
+{% endhighlight %}
+
+<p>The controller calls it with <code>.call</code> and checks the result.</p>
+
+{% highlight ruby %}
+result = UpdateAccount.call(user: current_user, params: account_params)
+if result.success?
+  redirect_to account_path, notice: "Saved."
+else
+  flash.now[:alert] = result.message
+  render :edit
+end
+{% endhighlight %}
+
+<p>One of the organized interactors sometimes calls a helper interactor. It used <code>.call!</code> and passed a new hash.</p>
+
+{% highlight ruby %}
+class ResolveChangeRequest
+  include Interactor
+
+  def call
+    return unless context.user.change_requested?
+    RestorePreviousState.call!(user: context.user)
+  end
+end
+{% endhighlight %}
+
+<p>The helper rescues the exception it expects and calls <code>context.fail!</code>.</p>
+
+{% highlight ruby %}
+class RestorePreviousState
+  include Interactor
+
+  def call
+    context.user.revert_to_previous_state!
+  rescue SomeLibrary::InvalidTransition => e
+    context.fail!(message: "We couldn't update your account.", errors: e.message)
+  end
+end
+{% endhighlight %}
+
+<h2>Why .call still raised</h2>
+
+<p>The answer is in the gem's <code>run</code> method (<a href="https://github.com/collectiveidea/interactor/blob/main/lib/interactor.rb">source</a>).</p>
+
+{% highlight ruby %}
+def run
+  run!
+rescue Failure => e
+  if context.object_id != e.context.object_id
+    raise
+  end
+end
+{% endhighlight %}
+
+<p><code>.call</code> uses <code>run</code>, which rescues <code>Interactor::Failure</code>. But it only swallows the failure when the failure's context is the same object as its own. If they differ, it raises again.</p>
+
+<p>Passing a hash to <code>RestorePreviousState.call!</code> builds a new context object. The helper's <code>context.fail!</code> fails that new context and raises <code>Interactor::Failure</code> carrying it. <code>ResolveChangeRequest</code> used <code>.call!</code>, so the failure passes straight through to the organizer. The organizer's context is a different object, so <code>run</code> raises again, and the controller gets an exception instead of a failed result.</p>
+
+<p>Interactors that the organizer runs directly all share its context. When one of them calls <code>context.fail!</code>, the objects match and the organizer returns a failed result as expected. It only breaks when a new context object comes into play.</p>
+
+<h2>Call the helper with .call and pass its failure along</h2>
+
+{% highlight ruby %}
+class ResolveChangeRequest
+  include Interactor
+
+  def call
+    return unless context.user.change_requested?
+
+    result = RestorePreviousState.call(user: context.user)
+    context.fail!(message: result.message, errors: result.errors) if result.failure?
+  end
+end
+{% endhighlight %}
+
+<p>Now the helper's own <code>run</code> swallows its failure, because the failure belongs to the helper's context. <code>ResolveChangeRequest</code> checks the result and fails the shared context. The organizer sees a failure on its own context, returns a failed result, and the controller shows the alert.</p>
+
+<p>You could also pass the shared context itself, <code>RestorePreviousState.call!(context)</code>, so only one context object is ever in play. I prefer passing the failure along by hand because it keeps the helper's context separate and makes the failure path easy to see.</p>
