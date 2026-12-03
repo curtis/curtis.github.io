@@ -1,0 +1,33 @@
+---
+layout: post
+date: 2026-12-24 08:00:00
+title: "Fix a 403 Forbidden From download.bls.gov With a User-Agent"
+subtitle: "Plain curl and fetch requests to download.bls.gov get 403 Forbidden unless they say who is asking."
+categories: [gotchas, how-to, javascript]
+---
+
+<p>I was pulling Bureau of Labor Statistics wage data for a small Node.js tool and got a <code>403 Forbidden</code> from <code>download.bls.gov</code> on the very first request. The same URL opened fine in a browser. A plain <code>curl</code> and a plain <code>fetch</code> both got the 403, and the response body explained nothing. It looks like you've been blocked, but the server just wants to know who you are.</p>
+
+<p>I was using the bulk flat files under <code>https://download.bls.gov/pub/time.series/oe/</code> because the BLS API only allows 500 queries a day, which is far too few to load wages for every area and occupation.</p>
+
+<h2>Send a User-Agent with an email address</h2>
+
+<p>The request went through once it sent a <code>User-Agent</code> header with a name and a contact email address. The default agents from curl and Node carry neither, so they get turned away. Here it is with Node's built in <code>fetch</code>.</p>
+
+{% highlight js %}
+const res = await fetch("https://download.bls.gov/pub/time.series/oe/oe.area", {
+  headers: { "User-Agent": "Your App Name (you@example.com)" },
+});
+if (!res.ok) throw new Error(`BLS answered ${res.status}`);
+{% endhighlight %}
+
+<p>And with curl.</p>
+
+{% highlight bash %}
+curl -A "Your App Name (you@example.com)" \
+  -o oe.area https://download.bls.gov/pub/time.series/oe/oe.area
+{% endhighlight %}
+
+<p>With that header, the same request that returned 403 returns 200.</p>
+
+<p>Use a real address that someone reads, like a shared address on your own domain. If BLS ever needs to reach whoever is downloading from their server, the message should land somewhere it gets read. And don't copy a browser's User-Agent string to get past the block. Saying who you are is what gets you through.</p>
