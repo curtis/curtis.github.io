@@ -1,0 +1,97 @@
+---
+layout: post
+date: 2026-12-15 08:00:00
+title: "Refund Unused Credits From a Shared Balance, Oldest First"
+subtitle: "Calculating each purchase's refund as min(purchase, balance) double counts credits when purchases share one balance."
+categories: [rails, ruby, gotchas, how-to]
+---
+
+<p>An app I worked on, where users buy credits as they go, calculated each purchase's refundable credits as <code>min(unrefunded credits, current balance)</code>. It looked right, and with one purchase it is. With two, the app offered more cash back than the balance could justify.</p>
+
+<h2>The setup</h2>
+
+<p>Users buy credit packs, and all credits go into one balance. Spending deducts from it through ledger entries, and support can give free credits. The policy is that unused credits from a purchase can be refunded within 30 days.</p>
+
+{% highlight ruby %}
+class Purchase < ApplicationRecord
+  belongs_to :user
+
+  def refundable_credits
+    [credits - refunded_credits, user.balance].min
+  end
+end
+{% endhighlight %}
+
+<h2>Why min(purchase, balance) double counts</h2>
+
+<p>Each purchase looks at the whole balance, so every purchase claims the same unused credits. Buy 10, buy 10, spend 10. The balance is 10, but each purchase offers <code>min(10, 10) = 10</code>. That's 20 credits' worth of cash for a balance of 10.</p>
+
+<p>Free credits get refunded too. Say a user buys 10 credits, spends them all, and then support gives them 3 free credits. Their balance is 3, so the purchase offers a refund of <code>min(10, 3) = 3</code>. The user gets paid back for credits they never paid for.</p>
+
+<h2>Spend the oldest source first</h2>
+
+<p>Instead, treat the balance as made of sources, and decide which source each spent credit came from. Sources are purchases (less refunds and chargebacks) and free credits from support, ordered oldest first. Spending comes out of the oldest source first, like FIFO inventory.</p>
+
+<p>The total used is the sum of the sources minus the balance. Walk the sources oldest first, taking from each until the used amount runs out. Whatever is left of a purchase is what it can refund.</p>
+
+{% highlight ruby %}
+Source = Struct.new(:record, :credits, :created_at)
+
+class RefundableCredits
+  def initialize(user)
+    @user = user
+  end
+
+  # Returns { purchase => credits that purchase can still refund }
+  def call
+    sources = build_sources
+    used = sources.sum(&:credits) - @user.balance
+    result = {}
+
+    sources.sort_by(&:created_at).each do |source|
+      taken = [used, source.credits].min
+      used -= taken
+      remaining = source.credits - taken
+      result[source.record] = remaining if source.record.is_a?(Purchase)
+    end
+
+    result
+  end
+
+  private
+
+  def build_sources
+    purchases = @user.purchases.map do |p|
+      Source.new(p, p.credits - p.refunded_credits - p.chargeback_credits, p.created_at)
+    end
+    free = @user.free_credits.where("credits > 0").map do |f|
+      Source.new(f, f.credits, f.created_at)
+    end
+    purchases + free
+  end
+end
+{% endhighlight %}
+
+<p>If the balance can be larger than the sum of the sources (opening balances, imports), clamp <code>used</code> at zero with <code>[used, 0].max</code> before the loop.</p>
+
+<h2>A spec for the order</h2>
+
+{% highlight ruby %}
+it "spends oldest sources first" do
+  old_pack = create(:purchase, user: user, credits: 5, created_at: 3.days.ago)
+  new_pack = create(:purchase, user: user, credits: 10, created_at: 2.days.ago)
+  spend(user, 10)  # 5 from the old pack, 5 from the new one
+
+  expect(RefundableCredits.new(user).call).to include(old_pack => 0, new_pack => 5)
+
+  give_free_credits(user, 3)
+  expect(RefundableCredits.new(user).call[new_pack]).to eq(5)
+
+  spend(user, 3)  # comes out of new_pack, which is older than the free credits
+  expect(RefundableCredits.new(user).call[new_pack]).to eq(2)
+end
+{% endhighlight %}
+
+<h2>Why oldest first</h2>
+
+<p>It's an easy rule to explain to a customer and to support. The sum of refundable credits can never exceed the balance. The newest purchase, which is usually the one people want back, stays the most refundable. And free credits never turn into cash.</p>
