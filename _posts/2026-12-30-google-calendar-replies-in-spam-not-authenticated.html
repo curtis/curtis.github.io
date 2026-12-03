@@ -1,0 +1,57 @@
+---
+layout: post
+date: 2026-12-30 08:00:00
+title: "Google Calendar Replies Land in Spam as Not Authenticated"
+subtitle: "Gmail marks Google Calendar RSVPs from your own domain as not authenticated when Workspace isn't signing with your domain's DKIM key."
+categories: [ops, how-to, gotchas]
+---
+
+<p>Calendar RSVPs from people at my domain were landing in spam. Opening one in Gmail showed this banner.</p>
+
+<blockquote><p>Be careful with this message. This message isn't authenticated and the sender can't be verified. Use caution when clicking links, downloading attachments, or replying with personal information.</p></blockquote>
+
+<p>The message was a Google Calendar "Accepted" reply. The domain's regular mail is hosted on Microsoft 365, but the same domain also has Google Workspace, which people use for Calendar. Regular email from the same people was fine. Only the Calendar mail failed.</p>
+
+<h2>Read the Authentication-Results header</h2>
+
+<p>In Gmail, open the message, click the three dots, and choose "Show original." The part that matters is <code>Authentication-Results</code>.</p>
+
+{% highlight text %}
+dkim=pass header.i=@google.com
+dkim=pass header.i=@example-com.20251104.gappssmtp.com
+spf=fail (domain of person@example.com does not designate
+  209.85.220.69 as permitted sender)
+dmarc=fail (p=QUARANTINE sp=QUARANTINE dis=QUARANTINE) header.from=example.com
+{% endhighlight %}
+
+<p>Two DKIM passes and still a DMARC failure. That looks contradictory until you know what DMARC checks.</p>
+
+<h2>Why DMARC fails when DKIM passes</h2>
+
+<p>DMARC passes only when SPF or DKIM passes <em>for the same domain as the From address</em>. Google Calendar sends the reply from <code>person@example.com</code>, but from a Google server.</p>
+
+<p>SPF failed because the domain's SPF record only listed Microsoft 365 and SendGrid, not Google.</p>
+
+<p>DKIM passed twice, but for the wrong domains. One signature is for <code>google.com</code>. The other is the default Workspace signature, which uses a domain like <code>example-com.20251104.gappssmtp.com</code>. Neither is <code>example.com</code>, so for DMARC they count for nothing. The domain publishes a quarantine policy, so Gmail did what it asked and filed the message under spam.</p>
+
+<p>Workspace only signs with your own domain once you publish a DKIM key for it, and there was no <code>google._domainkey</code> record.</p>
+
+<h2>Turn on DKIM for your domain in Google Workspace</h2>
+
+<p>In the Google Admin console, go to Apps, Google Workspace, Gmail, then Authenticate email.</p>
+
+<ol>
+<li>Select your domain and click Generate new record.</li>
+<li>Choose a 2048 bit key and keep the selector <code>google</code>.</li>
+<li>Publish the TXT record Google shows you at <code>google._domainkey.example.com</code>.</li>
+<li>Wait for DNS to update, then click Start authentication.</li>
+</ol>
+
+<p>Send another Calendar reply. The header now reads like this.</p>
+
+{% highlight text %}
+dkim=pass header.i=@example.com header.s=google
+dmarc=pass (p=QUARANTINE sp=QUARANTINE dis=NONE) header.from=example.com
+{% endhighlight %}
+
+<p>You can also add <code>include:_spf.google.com</code> to your SPF record so SPF passes too. Count your lookups first, since SPF allows at most 10 (I wrote about the basics years ago in <a href="/posts/setting-an-spf-record-for-google-apps/">setting an SPF record for Google Apps</a>). Even with SPF fixed, still set up DKIM. When someone forwards the message, SPF fails because the forwarding server isn't in your record, but the DKIM signature still checks out.</p>
