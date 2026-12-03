@@ -1,0 +1,62 @@
+---
+layout: post
+date: 2026-12-21 08:00:00
+title: "Nested Attributes on has_one Replace Your Record"
+subtitle: "A failed save with accepts_nested_attributes_for on a has_one can still orphan the old record."
+categories: [rails, gotchas]
+---
+
+<p>In a Rails 7.1 app, an update with nested attributes returned false because of a validation error. Even so, the parent's existing <code>has_one</code> record was no longer attached to it.</p>
+
+<h2>The symptom</h2>
+
+<p>Here are the two models. A customer has one address, and the address requires a zip code.</p>
+
+{% highlight ruby %}
+class Customer < ApplicationRecord
+  has_one :address
+  accepts_nested_attributes_for :address
+end
+
+class Address < ApplicationRecord
+  belongs_to :customer, optional: true
+  validates :zip, presence: true
+end
+{% endhighlight %}
+
+<p>A client sends <code>address_attributes</code> with a blank <code>id</code> and a few fields. The new address is incomplete, so validation fails.</p>
+
+{% highlight ruby %}
+customer.update(address_attributes: { id: "", zip: "" })
+# => false
+
+customer.reload.address
+# => nil
+{% endhighlight %}
+
+<p>The update failed, but the customer's existing address is gone. The old row is still in the table, with <code>customer_id</code> set to NULL. It was orphaned, not deleted.</p>
+
+<h2>Why a failed save still changes the database</h2>
+
+<p>In Rails 7.1, <code>assign_nested_attributes_for_one_to_one_association</code> only updates the existing record when the <code>id</code> is present and matches, or when <code>update_only: true</code> is set. A blank id falls through to <code>build_address(attrs)</code>.</p>
+
+<p>On a <code>has_one</code>, build calls <code>HasOneAssociation#replace(record, false)</code>. The <code>false</code> means "don't save the new record," so no transaction is opened. But <code>replace</code> still calls <code>remove_target!</code> on the old record. With no <code>dependent:</code> option, that nullifies the old record's foreign key and calls <code>save</code> on it immediately, because both records are persisted.</p>
+
+<p>With a required <code>belongs_to</code> (the default since Rails 5), that save fails and Rails raises <code>ActiveRecord::RecordNotSaved</code> instead. With an optional one, it succeeds quietly.</p>
+
+<p>That all happens during attribute assignment. <code>update</code> is <code>assign_attributes</code> followed by <code>save</code>, and the transaction in <code>save</code> only covers <code>save</code>. By the time validation runs, the old address has already been written. Nothing can roll it back.</p>
+
+<h2>Use update_only: true</h2>
+
+<p>If the association is one record that gets edited, say so.</p>
+
+{% highlight ruby %}
+class Customer < ApplicationRecord
+  has_one :address
+  accepts_nested_attributes_for :address, update_only: true
+end
+{% endhighlight %}
+
+<p>With <code>update_only: true</code>, Rails updates the existing record whether or not an <code>id</code> is given, and builds a new one only when none exists. That also covers a customer with no address yet, so clients don't need to send an id at all. A failed validation now leaves the existing row alone, because assignment only changes attributes in memory.</p>
+
+<p>For the <code>has_many</code> side of nested attributes, see my post on <a href="/posts/nested-forms-in-rails-8/">nested forms in Rails 8</a>.</p>
