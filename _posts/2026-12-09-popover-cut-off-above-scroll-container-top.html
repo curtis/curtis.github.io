@@ -1,0 +1,49 @@
+---
+layout: post
+date: 2026-12-09 08:00:00
+title: "Popover Cut Off Above a Scroll Container's Top Edge"
+subtitle: "A popover that opens above its anchor gets clipped by an overflow: auto container, and you cannot scroll up to it."
+categories: [javascript, css, gotchas, testing]
+---
+
+<p>I had a popover that opened above its anchor, got clipped by the scrolling container it lived in, and couldn't be scrolled into view. The first few rows of it were simply gone.</p>
+
+<p>The setup was a page editor in an app. Clicking an item on a page opens a settings popover next to it. The pages sit inside a container with <code>overflow: auto</code>, and the popover is absolutely positioned inside that container. It opens below the item, or above it when the item is in the bottom 40% of its page, so the popover doesn't run off the bottom.</p>
+
+<p>On desktop that was fine. At phone width, a tall popover opened above an item low on the first page, stuck out past the top of the container, and its first controls were clipped. On desktop the pages render larger, so there was always room above.</p>
+
+<h2>Why you can't scroll to overflow at the top of a scroll container</h2>
+
+<p>A scroll container only lets you scroll to overflow at its bottom and right edges, for a page that reads left to right and top to bottom. Anything that sticks out past the top or left edge is clipped and unreachable, because <code>scrollTop</code> and <code>scrollLeft</code> can't go negative. There is no scroll position that brings it into view.</p>
+
+<p>Overflow at the bottom works the other way. It extends the scrollable area, so the user can scroll down to it. That's why placing the popover below the item always worked and placing it above only sometimes did.</p>
+
+<h2>Measure room against the scroll content, not the viewport</h2>
+
+<p>The fix is to open above only when the popover fits between the item and the top of the scroll content. Otherwise, open below. "Room above" is the item's distance from the container's top edge, plus however far the container has already scrolled.</p>
+
+{% highlight js %}
+const GAP = 8;
+
+function placePopover(popover, item, container) {
+  const roomAbove =
+    item.getBoundingClientRect().top -
+    container.getBoundingClientRect().top +
+    container.scrollTop;
+
+  const fitsAbove = popover.offsetHeight + GAP <= roomAbove;
+  const lowOnPage = isInBottomPartOfPage(item);
+
+  if (lowOnPage && fitsAbove) {
+    popover.style.top = `${itemTop(item, container) - popover.offsetHeight - GAP}px`;
+  } else {
+    popover.style.top = `${itemTop(item, container) + item.offsetHeight + GAP}px`;
+  }
+}
+{% endhighlight %}
+
+<p>Here <code>itemTop</code> is the item's offset inside the container's scrollable content, and <code>isInBottomPartOfPage</code> is whatever rule you already had for preferring above. The only change is the extra <code>fitsAbove</code> condition. Using the viewport instead (<code>item.getBoundingClientRect().top</code> alone) is the tempting mistake. The item can sit well down the screen because the container starts below a header, while there's hardly any room between the item and the top of the container's content.</p>
+
+<p>Also measure the popover after its contents for the new item are filled in. If you measure first, the check uses the previous item's height, and a popover that "fit" before may not fit now.</p>
+
+<p>A short viewport is the easiest way to catch this, so keep a test at phone width that opens the tallest popover from an item low on the first page.</p>
