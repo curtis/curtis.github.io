@@ -1,0 +1,89 @@
+---
+layout: post
+date: 2026-12-06 08:00:00
+title: "Rails 8.1.4.1 Blocks ImageMagick From Writing PDFs"
+subtitle: "After upgrading to Rails 8.1.4.1, MiniMagick fails with 'not authorized by the security policy PDF' outside Active Storage."
+categories: [rails, ruby, gotchas]
+---
+
+<p>After upgrading to Rails 8.1.4.1, converting a photo to a PDF with MiniMagick started failing with this error.</p>
+
+{% highlight text %}
+magick: attempt to perform an operation not authorized by the security policy 'PDF' @ error/constitute.c/IsCoderAuthorized/456.
+{% endhighlight %}
+
+<p>The same command worked in my terminal and in a plain Ruby script. It only failed inside Rails.</p>
+
+<p>The difference was in MiniMagick's own configuration.</p>
+
+{% highlight ruby %}
+MiniMagick.cli_env
+# => {"MAGICK_CONFIGURE_PATH" => ".../activestorage-8.1.4.1/lib/active_storage/image_magick"}
+{% endhighlight %}
+
+<p>MiniMagick passes that hash as environment variables to every ImageMagick process it spawns, and I never set it.</p>
+
+<h2>Why Active Storage 8.1.4.1 sets MAGICK_CONFIGURE_PATH</h2>
+
+<p>Active Storage 8.1.4.1 is a security release. It ships <code>lib/active_storage/image_magick/policy.xml</code>, and <code>ActiveStorage::ImageMagick.apply_policy</code> points <code>MiniMagick.cli_env["MAGICK_CONFIGURE_PATH"]</code> at that directory. That makes sense for uploads from users. The catch is that <code>MiniMagick.cli_env</code> is global, so every ImageMagick process MiniMagick starts gets the policy, not just the ones Active Storage runs.</p>
+
+<p>The policy denies these.</p>
+
+<ul>
+  <li>PDF, the PS/EPS family, and MSL</li>
+  <li>URL and HTTP coders</li>
+  <li>TEXT and MPC</li>
+  <li>the <code>gs</code> delegate</li>
+  <li>paths starting with <code>@</code></li>
+</ul>
+
+<p>It applies at load time and again in <code>after_initialize</code>. If an operator path is already in <code>MiniMagick.cli_env</code> or <code>ENV</code>, it keeps that path after its own directory. ImageMagick reads every <code>policy.xml</code> on the configure path in order, so a later policy can allow something an earlier one denied. That's the hook for the fix.</p>
+
+<p>If your app turns photos into PDFs (I do this with <a href="/posts/docpdf-ruby-gem-for-document-conversion/">DocPDF, a gem that converts images and documents to PDF</a>), the new policy blocks you.</p>
+
+<h2>Point MiniMagick at your own policy</h2>
+
+<p>Add an initializer that puts your directory on the configure path.</p>
+
+{% highlight ruby %}
+# config/initializers/mini_magick.rb
+MiniMagick.timeout = 30
+MiniMagick.cli_env = MiniMagick.cli_env.merge(
+  "MAGICK_CONFIGURE_PATH" => Rails.root.join("config/imagemagick").to_s
+)
+{% endhighlight %}
+
+<p>Then write <code>config/imagemagick/policy.xml</code>. Rather than just carving out PDF, I made it an allowlist that denies everything, then allows only what the app needs.</p>
+
+{% highlight xml %}
+<policymap>
+  <!-- Resource limits -->
+  <policy domain="resource" name="memory" value="256MiB"/>
+  <policy domain="resource" name="map" value="512MiB"/>
+  <policy domain="resource" name="disk" value="1GiB"/>
+  <policy domain="resource" name="area" value="64MP"/>
+  <policy domain="resource" name="width" value="16KP"/>
+  <policy domain="resource" name="height" value="16KP"/>
+  <policy domain="resource" name="time" value="30"/>
+
+  <!-- Deny everything, then allow what we need -->
+  <policy domain="delegate" rights="none" pattern="*"/>
+  <policy domain="coder" rights="none" pattern="*"/>
+  <policy domain="coder" rights="read" pattern="{JPEG,JPG,PNG,WEBP,HEIC,HEIF}"/>
+  <policy domain="coder" rights="write" pattern="PDF"/>
+  <policy domain="coder" rights="read|write" pattern="{JPEG,JPG}"/>
+
+  <!-- Dangerous modules -->
+  <policy domain="module" rights="none" pattern="{PS,XPS,EPS,SVG,MSL,MVG,URL,HTTP,HTTPS,FTP,TEXT}"/>
+  <policy domain="path" rights="none" pattern="@*"/>
+</policymap>
+{% endhighlight %}
+
+<p>Two details cost me time.</p>
+
+<ul>
+  <li><strong>JPEG needs write access.</strong> A PDF embeds the photo as JPEG, so writing a PDF also writes JPEG internally. Without <code>read|write</code> on JPEG you get "not allowed by the security policy JPEG".</li>
+  <li><strong>Don't put PDF in the module deny list.</strong> I tried, and it blocks writing PDF too. Leave it out and control PDF through coder rights instead. Read stays denied, which is what you want.</li>
+</ul>
+
+<p>I verified that HEIC, JPEG, and PNG inputs convert to PDF, and that reading a PDF and writing SVG are both refused.</p>
