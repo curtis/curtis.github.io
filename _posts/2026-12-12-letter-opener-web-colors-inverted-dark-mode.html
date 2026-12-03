@@ -1,0 +1,50 @@
+---
+layout: post
+date: 2026-12-12 08:00:00
+title: "Wrong Colors in letter_opener_web on Dark Mode"
+subtitle: "Email previews in letter_opener_web look inverted when macOS is in dark mode, even though the email itself is fine."
+categories: [rails, gotchas, how-to]
+---
+
+<p>I redesigned the email layout in an app and the header looked wrong in the preview. I'd built it with a solid dark indigo header and a white body. In <code>letter_opener_web</code> it showed up as light lavender with dark text and a black body. At first I thought the header was somewhat transparent, but really everything was inverted.</p>
+
+<p>The header cell already had both <code>bgcolor</code> and an inline <code>background-color</code>, and the <code>&lt;head&gt;</code> declared the email as light only.</p>
+
+{% highlight html %}
+<meta name="color-scheme" content="light">
+<meta name="supported-color-schemes" content="light">
+{% endhighlight %}
+
+<p>That's the standard way to tell a client not to apply its own dark theme. The markup said light, solid, and opaque, and the preview disagreed.</p>
+
+<h2>Why letter_opener_web inverts email colors</h2>
+
+<p>The gem's own stylesheet does it. In <code>app/views/layouts/letter_opener_web/styles/_letters.html.erb</code> there's a <code>prefers-color-scheme: dark</code> block that applies a filter to the previewed message. The pattern looks like this (the selector here is generic, not the gem's).</p>
+
+{% highlight css %}
+@media (prefers-color-scheme: dark) {
+  .message-preview {
+    filter: invert(1) hue-rotate(180deg);
+  }
+}
+{% endhighlight %}
+
+<p>With macOS in dark mode, every preview gets inverted and then rotated back to similar hues. The email's <code>color-scheme</code> meta can't help, because the viewer page applies the filter around the email.</p>
+
+<p>The hue rotation is why this is confusing. Invert flips lightness and also swaps every hue for its opposite. Rotating the hue 180 degrees swaps it back, so only the lightness flips. A dark indigo turns into a pastel lavender instead of an obviously wrong color, so it looks like a plausible design choice.</p>
+
+<p>Real email clients don't apply this filter to your markup, so recipients won't see what the preview shows.</p>
+
+<h2>Remove the filter from the viewer</h2>
+
+<p>Rails looks in your app's <code>app/views</code> before an engine's views, so you can replace the gem's stylesheet partial with your own copy. Copy the gem's file to the same path in your app.</p>
+
+{% highlight bash %}
+mkdir -p app/views/layouts/letter_opener_web/styles
+cp $(bundle show letter_opener_web)/app/views/layouts/letter_opener_web/styles/_letters.html.erb \
+  app/views/layouts/letter_opener_web/styles/
+{% endhighlight %}
+
+<p>Then delete the <code>prefers-color-scheme: dark</code> block from your copy and leave a comment saying why. The preview now shows your email's real colors no matter which mode macOS is in. Your copy won't pick up later changes to the gem's styles, so check it when you upgrade.</p>
+
+<p>If you'd rather not override the gem, switch macOS to light mode while you check emails, or open the message on its own outside the viewer.</p>
