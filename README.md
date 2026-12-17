@@ -16,4 +16,4 @@ bin/check-audit      # fails if a locked gem has a known vulnerability with a fi
 
 - No Dependabot: update by hand with `bundle update --conservative <gems>`. When a gem's newest release is too new, pin below it in the Gemfile with a comment giving the date it clears.
 - GitHub Actions are pinned to commit SHAs of releases at least 14 days old, with the version in a comment.
-- In CI the audit only reports, so an advisory can't block a scheduled post. The daily Security audit workflow keeps a `security-audit` issue open while an advisory has an adoptable fix.
+- In CI the audit only reports, so an advisory can't block a scheduled post. The daily Security audit workflow fails (and GitHub emails you) while an advisory has an adoptable fix. Nothing opens issues.
