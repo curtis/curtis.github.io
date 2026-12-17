@@ -1,3 +1,6 @@
+# Actions are pinned to commit SHAs of releases at least 14 days old, like
+# every other dependency (see bin/check-cooldown). The cooldown job blocks the
+# deploy; the audit job only reports, so an advisory never blocks a post.
 name: Build and Deploy Jekyll
 
 on:
@@ -23,12 +26,42 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
-  build:
+  # Fails when Gemfile.lock contains a gem published less than 14 days ago
+  cooldown:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ruby bin/check-cooldown
 
-      - uses: ruby/setup-ruby@v1
+  # Reports locked gems with a known vulnerability (see bin/check-audit) but
+  # never fails the build. An advisory appears because time passed, not
+  # because of the commit, so failing here would block unrelated deploys.
+  # The daily Security audit workflow is the alarm.
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@f9c4492e86def3e644ab32a0ef185eda5b0c20d0 # v1.342.0
+        with:
+          ruby-version: '4.0'
+      # Pin bundler-audit's dependency too, or a brand-new thor would install
+      - run: gem install thor --version 1.5.0 --no-document && gem install bundler-audit --version 0.9.3 --no-document
+      - run: ruby bin/check-audit
+        continue-on-error: true # advisories show as annotations on the run
+
+  build:
+    needs: cooldown
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ruby/setup-ruby@f9c4492e86def3e644ab32a0ef185eda5b0c20d0 # v1.342.0
         with:
           ruby-version: '4.0'
           bundler-cache: true
@@ -38,7 +71,7 @@ jobs:
         env:
           JEKYLL_ENV: production
 
-      - uses: actions/upload-pages-artifact@v4
+      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4.0.0
 
   deploy:
     needs: build
@@ -48,4 +81,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
