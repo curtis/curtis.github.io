@@ -7,7 +7,12 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: '0 14 * * *' # daily at 7am MST (14:00 UTC)
+    # 7am, 11am and 3pm Arizona time. GitHub often starts scheduled runs hours
+    # late, so later runs publish a post an earlier one missed. Extra runs just
+    # rebuild the same site.
+    - cron: '0 14 * * *' # 7am Arizona (14:00 UTC)
+    - cron: '0 18 * * *' # 11am Arizona (18:00 UTC)
+    - cron: '0 22 * * *' # 3pm Arizona (22:00 UTC)
   # GitHub disables a workflow with a schedule after 60 days of repo inactivity,
   # which silently takes the push trigger down with it. This gives a way to kick
   # off a deploy by hand without pushing an empty commit.
