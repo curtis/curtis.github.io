@@ -1,0 +1,30 @@
+---
+layout: post
+date: 2026-12-19 08:00:00
+title: "Ruby2Shell and When to Break a Dependency Cooldown"
+subtitle: "The Ruby fix was newer than my 14 day cooldown allows, so I made an exception and wrote it down."
+categories: [ruby, security, how-to]
+---
+
+<p>CVE-2026-132825, nicknamed Ruby2Shell, is a heap overflow in Ruby that can be exploited before authentication, and a proof of concept is public (<a href="https://labs.beazley.security/advisories/BSL-A1251">Beazley</a>, <a href="https://semgrep.dev/blog/2026/ruby2shell-cve-2026-132825/">Semgrep</a>). It affects Ruby 2.4.0 through 3.3.13, 3.4.0 through 3.4.12, and 4.0.0 through 4.0.9. The fixes are in 3.3.14, 3.4.13 and 4.0.10.</p>
+
+<p>The bug is in the interpreter, so <code>bundle update</code> won't fix it. You have to upgrade Ruby.</p>
+
+<h2>Why I broke my cooldown</h2>
+
+<p>I only adopt releases that are at least 14 days old (<a href="/posts/why-i-wait-two-weeks-to-install-packages/">here's why</a>). The wait protects against a malicious release from a compromised account. A security release from Ruby's core team, fixing a bug with a public exploit, flips that. Waiting is the bigger risk.</p>
+
+<p>So on 2026-11-25 I upgraded a Rails app from 4.0.7 to 4.0.10, inside the cooldown. CI needed one more exception, since <code>ruby/setup-ruby</code> couldn't install 4.0.10 until v1.342.0, which was also too new.</p>
+
+<h2>Write it down</h2>
+
+<p>My <a href="/posts/bundler-gem-cooldown-minimum-release-age/">cooldown check</a> covers gems, not the Ruby version, so nothing would have flagged this. I left a dated comment in the CI workflow instead.</p>
+
+{% highlight yaml %}
+# Exception (2026-11-25): Ruby 4.0.10 is a security release, adopted inside
+# the cooldown. ruby/setup-ruby v1.342.0 (2026-11-19) is the first release
+# that can install it, so it is pinned early too.
+- uses: ruby/setup-ruby@<sha> # v1.342.0
+{% endhighlight %}
+
+<p>Keep the exception to the fix and what it takes to install it. Everything else stays on the cooldown.</p>
