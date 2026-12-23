@@ -3,6 +3,7 @@ layout: post
 title: "Homebrew Release Cooldown Without Third-Party Tools"
 subtitle: "Homebrew has no minimum release age setting. Here is how I keep Homebrew and its taps 14 days behind upstream with git, brew.env, and a small script."
 date: 2026-10-25 08:00:00
+last_modified_at: 2026-12-23 08:00:00
 categories: [how-to, security]
 series: package-cooldowns
 series_part: 2
@@ -53,7 +54,7 @@ days=${BREW_LAG_DAYS:-14}
 boxed() {
   local color=$1 msg=$2
   if [[ -t 2 ]]; then
-    local line=${(l:${#msg}+2::─:)}
+    local line=${(l:${#msg}+2::─:)${:-}}
     print -u2 "\e[${color}m┌${line}┐\n│ ${msg} │\n└${line}┘\e[0m"
   else
     print -u2 -- "$msg"
