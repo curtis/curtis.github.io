@@ -45,12 +45,16 @@ def wrap(text, max_chars)
 end
 
 # Largest font size that fits the title in three lines (four as a last resort).
+# A word longer than a line (like Capybara.disable_animation) can't wrap, so
+# every line has to fit too, or it runs off the card.
 def fit_title(title)
   [76, 68, 60, 54].each do |size|
-    lines = wrap(title, (TEXT_WIDTH / (size * CHAR_WIDTH)).floor)
-    return [size, lines] if lines.size <= 3
+    max_chars = (TEXT_WIDTH / (size * CHAR_WIDTH)).floor
+    lines = wrap(title, max_chars)
+    return [size, lines] if lines.size <= 3 && lines.all? { |line| line.length <= max_chars }
   end
-  size = 48
+  longest = title.split(/\s+/).map(&:length).max
+  size = [48, (TEXT_WIDTH / (longest * CHAR_WIDTH)).floor].min
   [size, wrap(title, (TEXT_WIDTH / (size * CHAR_WIDTH)).floor)]
 end
 
