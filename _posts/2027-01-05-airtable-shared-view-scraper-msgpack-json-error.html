@@ -1,0 +1,62 @@
+---
+layout: post
+date: 2027-01-05 08:00:00
+title: "Airtable Shared View Scraper Returns MessagePack, Not JSON"
+subtitle: "A scraper reading an Airtable shared view started failing with SyntaxError in JSON.parse."
+categories: [javascript, typescript, scraping, gotchas]
+---
+
+<p>A scheduled job that reads a public Airtable shared view failed one night with this error.</p>
+
+{% highlight text %}
+SyntaxError: Unexpected token '�', "�r@��msg�d"... is not valid JSON
+{% endhighlight %}
+
+<p>It had worked for weeks and I hadn't touched it.</p>
+
+<h2>How the scraper works</h2>
+
+<p>A shared view embed (<code>airtable.com/embed/appXXX/shrXXX</code>) has no public API, but the page loads its data from an internal endpoint, and the HTML contains that request's address.</p>
+
+{% highlight javascript %}
+const urlWithParams = "\/v0.3\/view\/viwXXX\/readSharedViewData?stringifiedObjectParams=...";
+{% endhighlight %}
+
+<p>The job pulls that out, requests it with the same headers the page sends plus <code>Accept: application/json</code>, and parses the body as JSON.</p>
+
+<h2>Why the response isn't JSON</h2>
+
+<p>The word <code>msg</code> is readable in the middle of the garbage. That points to <a href="https://msgpack.org/">MessagePack</a>, a binary format where structure is encoded as bytes but keys and strings stay readable.</p>
+
+<p>The page had started writing this into <code>stringifiedObjectParams</code>.</p>
+
+{% highlight json %}
+{"shouldUseNestedResponseFormat":true,"allowMsgpackOfResult":true}
+{% endhighlight %}
+
+<p>With <code>allowMsgpackOfResult</code> set, the server answers in MessagePack whatever the <code>Accept</code> header says.</p>
+
+<h2>Turn off allowMsgpackOfResult</h2>
+
+<p>Rather than add a MessagePack decoder, I set that one key to false and leave everything else as the page wrote it.</p>
+
+{% highlight typescript %}
+function withoutMsgpack(path: string): string {
+  const url = new URL(path, "https://airtable.com");
+  const stringified = url.searchParams.get("stringifiedObjectParams");
+  if (stringified === null) return path;
+
+  const params = JSON.parse(stringified);
+  if (!("allowMsgpackOfResult" in params)) return path;
+
+  url.searchParams.set(
+    "stringifiedObjectParams",
+    JSON.stringify({ ...params, allowMsgpackOfResult: false }),
+  );
+  return url.pathname + url.search;
+}
+{% endhighlight %}
+
+<p>If the flag is missing, the path comes back untouched, and any other keys the page adds later pass through. The next run parsed as JSON again.</p>
+
+<p>If a JSON parse fails on binary with readable key names in it, suspect MessagePack, then look for an opt-in flag in the page's own request.</p>
