@@ -1,0 +1,94 @@
+---
+layout: post
+date: 2027-01-11 08:00:00
+title: "Run ngrok as a Mac Background Service Without sudo"
+subtitle: "ngrok service install fails without root on macOS."
+categories: [how-to, macos, gotchas]
+---
+
+<p>I wanted ngrok running all the time on my Mac, not in a terminal tab I'd close by accident. The obvious route fails.</p>
+
+{% highlight text %}
+$ ngrok service install --config ...
+open /Library/LaunchDaemons/ngrok.plist: permission denied
+{% endhighlight %}
+
+<p>It installs a system-wide LaunchDaemon, which needs root. A tunnel to a dev server on your own machine doesn't need to be a system daemon. A user LaunchAgent starts at login and needs no privileges.</p>
+
+<h2>Define the tunnel in ngrok.yml</h2>
+
+<p>In <code>~/Library/Application Support/ngrok/ngrok.yml</code>, use a v3 config with the endpoint in it.</p>
+
+{% highlight yaml %}
+version: 3
+agent:
+  authtoken: <token>
+endpoints:
+  - name: myapp
+    url: https://myname.ngrok.io
+    upstream:
+      url: 3000
+{% endhighlight %}
+
+<h2>Create the LaunchAgent</h2>
+
+<p>Save this as <code>~/Library/LaunchAgents/com.ngrok.agent.plist</code>, replacing <code>YOU</code> with your username. <code>KeepAlive</code> restarts ngrok if it crashes.</p>
+
+{% highlight xml %}
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.ngrok.agent</string>
+  <key>ProgramArguments</key><array>
+    <string>/opt/homebrew/bin/ngrok</string><string>start</string><string>--all</string>
+    <string>--config</string><string>/Users/YOU/Library/Application Support/ngrok/ngrok.yml</string>
+    <string>--log</string><string>stdout</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/Users/YOU/Library/Logs/ngrok.log</string>
+  <key>StandardErrorPath</key><string>/Users/YOU/Library/Logs/ngrok.log</string>
+</dict></plist>
+{% endhighlight %}
+
+{% highlight bash %}
+# start
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.ngrok.agent.plist
+
+# stop
+launchctl bootout gui/$(id -u)/com.ngrok.agent
+
+# restart
+launchctl kickstart -k gui/$(id -u)/com.ngrok.agent
+
+# check the tunnel
+curl -s localhost:4040/api/endpoints
+{% endhighlight %}
+
+<p>Stop any tunnel still running in a terminal first, or the domain will conflict.</p>
+
+<h2>Bonus: Add a menu bar indicator</h2>
+
+<p><a href="https://github.com/swiftbar/SwiftBar">SwiftBar</a> turns a script's output into a menu bar item. Install it with <code>brew install --cask swiftbar</code>, then save this as <code>ngrok.10s.sh</code> in its plugins folder and make it executable. The icon is green when the tunnel is up, orange when nothing answers on port 3000, and red when ngrok isn't running.</p>
+
+{% highlight bash %}
+#!/bin/bash
+# <swiftbar.hideRunInTerminal>true</swiftbar.hideRunInTerminal>
+SVC="gui/$(id -u)/com.ngrok.agent"
+PLIST="$HOME/Library/LaunchAgents/com.ngrok.agent.plist"
+URLS=$(curl -s --max-time 2 localhost:4040/api/endpoints | grep -o '"url":"https[^"]*"' | cut -d'"' -f4)
+if [ -n "$URLS" ]; then
+  UP=$(curl -s -o /dev/null -w '%{http_code}' --max-time 1 localhost:3000)
+  [ "$UP" = "000" ] && echo ":network: | sfcolor=orange" || echo ":network: | sfcolor=green"
+  echo "---"
+  for u in $URLS; do echo "$u | href=$u"; done
+  echo "Restart | bash=/bin/launchctl param1=kickstart param2=-k param3=$SVC terminal=false refresh=true"
+  echo "Stop | bash=/bin/launchctl param1=bootout param2=$SVC terminal=false refresh=true"
+else
+  echo ":network.slash: | sfcolor=red"
+  echo "---"
+  echo "Start | bash=/bin/launchctl param1=bootstrap param2=gui/$(id -u) param3=$PLIST terminal=false refresh=true"
+fi
+{% endhighlight %}
+
+<p>Add SwiftBar to your Login Items so the indicator comes back after a reboot.</p>
