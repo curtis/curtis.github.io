@@ -1,0 +1,76 @@
+---
+layout: post
+date: 2027-01-14 08:00:00
+title: "Capybara.disable_animation Makes shown.bs.modal Fire Early"
+subtitle: "A feature spec passed locally and failed in CI because a Bootstrap modal opened before its image loaded."
+categories: [rails, testing, javascript, gotchas]
+---
+
+<p>I hate intermittent test failures. A test that fails every time tells you something. One that fails now and then just teaches everyone to hit retry.</p>
+
+<p>In this case, a feature spec that uploads an image and confirms it in a Bootstrap modal passed every time locally and failed about one CI build in seven. The browser console showed this:</p>
+
+{% highlight text %}
+Uncaught TypeError: Cannot read properties of null (reading 'toDataURL')
+{% endhighlight %}
+
+<p>There was also a request for a URL ending in <code>/undefined</code>.</p>
+
+<h2>The modal opened before the image loaded</h2>
+
+{% highlight js %}
+input.addEventListener("change", function() {
+  loadPreview(input.files[0], function(dataUrl) {
+    field.dataset.imageUrl = dataUrl;   // set when the load finishes
+  });
+
+  bootstrap.Modal.getOrCreateInstance(modal).show();
+});
+
+modal.addEventListener("shown.bs.modal", function() {
+  preview.src = field.dataset.imageUrl;   // undefined if the modal got here first
+});
+{% endhighlight %}
+
+<p>The image load and the modal's opening animation race, and nothing says which comes first.</p>
+
+<h2>Why it only fails in tests</h2>
+
+<p>Bootstrap 5 fires <code>shown.bs.modal</code> after its CSS transitions finish. In headless Chrome I measured that at about 450 ms after <code>show()</code>. A small image loads in 10 to 20 ms, so the image was always ready first.</p>
+
+<p><code>Capybara.disable_animation = true</code> forces every transition to zero. Bootstrap still waits, but only for the transition duration plus 5 ms. <code>shown.bs.modal</code> then fired 14 to 28 ms after <code>show()</code>, with the image ready only 5 to 8 ms before it. On a busy CI runner, the modal often opened before the image was ready.</p>
+
+<h2>Fix it in the JavaScript</h2>
+
+<p>A <code>sleep</code> in the spec can't help, because the handler has already run by then. Open the modal from the load's callback instead.</p>
+
+{% highlight js %}
+input.addEventListener("change", function() {
+  loadPreview(input.files[0], function(dataUrl) {
+    field.dataset.imageUrl = dataUrl;
+
+    bootstrap.Modal.getOrCreateInstance(modal).show();
+  });
+});
+{% endhighlight %}
+
+<p>To keep it fixed, slow the load down in a regression spec. With the old code it fails every time instead of once in a while.</p>
+
+{% highlight ruby %}
+it "opens the modal only once a slow image has loaded" do
+  page.execute_script(<<~JS)
+    const original = window.loadPreview;
+
+    window.loadPreview = function() {
+      const args = arguments;
+      setTimeout(function() { original.apply(window, args); }, 500);
+    };
+  JS
+
+  attach_file "Photo", Rails.root.join("spec/fixtures/photo.jpg")
+
+  within "#preview-modal" do
+    expect(page).to have_css("img[src^='data:image']")
+  end
+end
+{% endhighlight %}
