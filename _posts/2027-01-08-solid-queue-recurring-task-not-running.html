@@ -1,0 +1,58 @@
+---
+layout: post
+date: 2027-01-08 08:00:00
+title: "Solid Queue Recurring Task Not Running? Check Queues"
+subtitle: "A recurring task with command: stopped running when a worker got an explicit queue list, and nothing raised."
+categories: [rails, ruby, gotchas, performance]
+---
+
+<p>A Solid Queue recurring task stopped running, and nothing said so. No exception, nothing in the error tracker, every other job on time. The only sign was a health check job emailing every hour because the oldest ready execution was more than 5 minutes old.</p>
+
+<p>The app was on Rails 8.1 and Solid Queue 1.7.2. The task was the one Rails generates in <code>config/recurring.yml</code>.</p>
+
+{% highlight yaml %}
+production:
+  clear_solid_queue_finished_jobs:
+    command: "SolidQueue::Job.clear_finished_in_batches(sleep_between_batches: 0.3)"
+    schedule: every hour at minute 12
+{% endhighlight %}
+
+<h2>Finding the stuck jobs</h2>
+
+{% highlight ruby %}
+SolidQueue::ReadyExecution.group(:queue_name).count
+{% endhighlight %}
+
+<p>Every waiting job was on a queue called <code>solid_queue_recurring</code>, and no worker served it.</p>
+
+<h2>Why no worker took it</h2>
+
+<p>A recurring task with <code>command:</code> and no <code>class:</code> runs through Solid Queue's own job.</p>
+
+{% highlight ruby %}
+class SolidQueue::RecurringJob < ActiveJob::Base
+  queue_as :solid_queue_recurring
+
+  def perform(command)
+    eval(command)
+  end
+end
+{% endhighlight %}
+
+<p>The default worker config is <code>queues: "*"</code>, which takes that queue along with everything else. I had narrowed the general worker to <code>[ "critical", "default" ]</code> so one sensitive queue could run on a separate worker. From that deploy on, every hourly run waited.</p>
+
+<h2>Add the queue to a worker</h2>
+
+{% highlight yaml %}
+workers:
+  - queues: [ "critical", "default", "solid_queue_recurring" ]
+    threads: 3
+    processes: 1
+    polling_interval: 1
+{% endhighlight %}
+
+<p>The alternative is setting <code>queue: default</code> on each command task in <code>config/recurring.yml</code>, but then every new task has to remember it.</p>
+
+<p>Once deployed, the worker ran the dozen runs that had piled up. Clearing finished jobs is safe to run twice, so that was harmless. Check that yours are too before you deploy.</p>
+
+<p>Stuck jobs raise nothing, so error tracking can't catch them. Alerting on the age of the oldest ready execution is the only reason I noticed.</p>
