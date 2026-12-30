@@ -1,0 +1,61 @@
+---
+layout: post
+date: 2027-01-02 08:00:00
+title: "Remove Action Text and Trix From a Rails 8 App"
+subtitle: "bundler-audit flagged action_text-trix in an app that never uses rich text."
+categories: [rails, ruby, security, how-to]
+---
+
+<p>CI went red with two bundler-audit advisories against <code>action_text-trix</code> 2.1.19, a High for unsanitized content inside <code>template</code> elements and a Medium for stored XSS through pasted HTML. Both are fixed in 2.1.20, which was only 13 days old, and I don't install anything newer than 14 days (<a href="/posts/why-i-wait-two-weeks-to-install-packages/">here's why</a>).</p>
+
+<p>The odd part is that the app never uses rich text. No <code>has_rich_text</code>, no Trix editor in any view.</p>
+
+<h2>Why Trix is installed anyway</h2>
+
+<p>The Gemfile had this line.</p>
+
+{% highlight ruby %}
+gem "rails", "8.1.4.1"
+{% endhighlight %}
+
+<p>The <code>rails</code> gem is a meta gem that depends on every framework, including Action Text, and Action Text depends on <code>action_text-trix</code>. The generated <code>config/application.rb</code> also loads each engine, so they're active whether you use them or not.</p>
+
+<h2>Check what the app uses</h2>
+
+{% highlight bash %}
+grep -rniE "has_rich_text|ActionText|trix" app config lib
+grep -rniE "ActionMailbox|mailbox" app config lib
+{% endhighlight %}
+
+<p>Also check the schema for <code>action_text_*</code> and <code>action_mailbox_*</code> tables. If Turbo Streams broadcast anything (<code>broadcast_refresh_to</code> and friends), keep Action Cable.</p>
+
+<h2>Replace the rails gem with the frameworks you use</h2>
+
+{% highlight ruby %}
+gem "actioncable", "8.1.4.1"
+gem "actionmailer", "8.1.4.1"
+gem "actionpack", "8.1.4.1"
+gem "actionview", "8.1.4.1"
+gem "activejob", "8.1.4.1"
+gem "activemodel", "8.1.4.1"
+gem "activerecord", "8.1.4.1"
+gem "activestorage", "8.1.4.1"
+gem "activesupport", "8.1.4.1"
+gem "railties", "8.1.4.1"
+{% endhighlight %}
+
+<p>Then comment out the engines you dropped in <code>config/application.rb</code>.</p>
+
+{% highlight ruby %}
+# require "action_mailbox/engine"
+# require "action_text/engine"
+{% endhighlight %}
+
+<p>After <code>bundle install</code>, Trix, Action Text and Action Mailbox were gone from <code>Gemfile.lock</code>. bundler-audit passed, and so did the test suite with no other changes.</p>
+
+<p>One catch. With the meta gem gone, <code>Gemfile.lock</code> has no <code>rails (8.1.4.1)</code> line, so any script that reads the Rails version from it needs to match <code>railties</code> instead.</p>
+
+<div class="callout">
+  <p class="callout-title">Starting a new app</p>
+  <p>For a new app, <code>rails new --skip-action-text --skip-action-mailbox</code> does this up front.</p>
+</div>
